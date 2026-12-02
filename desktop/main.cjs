@@ -348,7 +348,9 @@ ipcMain.handle('ymt3-run', async (_e, wav, seconds) => {
   try {
     const input = path.join(tmp, 'in.wav');
     const out = path.join(tmp, 'out.json');
+    const gridFile = path.join(tmp, 'grid.json');
     await fsp.writeFile(input, Buffer.from(wav));
+    await fsp.writeFile(gridFile, JSON.stringify(grid));
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', TEMP: tmp, TMP: tmp };
     const r = await run(path.join(root, 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'ymt3.py'), root, input, '0', String(seconds), '2', out], {
       spawn: { env },
@@ -453,7 +455,7 @@ ipcMain.handle('beats-run', async (_e, wav) => {
 
 // A melodic part read as notes on sounds fitted to it (vst/resynth.py, in the --sep folder's Python).
 /** wav bytes → { step, harmonics, kinds, notes } (see resynth.py), or { error }. */
-ipcMain.handle('resynth-run', async (_e, wav) => {
+ipcMain.handle('resynth-run', async (_e, wav, grid) => {
   const root = sepRoot();
   if (!root) return { error: 'Not set up (start Beatmaker once with --sep <folder>)' };
   const tmp = await fsp.mkdtemp(path.join(app.getPath('temp'), 'beatmaker-resynth-'));
@@ -462,7 +464,7 @@ ipcMain.handle('resynth-run', async (_e, wav) => {
     const out = path.join(tmp, 'out.json');
     await fsp.writeFile(input, Buffer.from(wav));
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
-    const r = await run(path.join(root, 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'resynth.py'), input, out], { spawn: { env } });
+    const r = await run(path.join(root, 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'resynth.py'), input, out, gridFile], { spawn: { env } });
     if (r.code !== 0 || !fs.existsSync(out)) return { error: 'It failed: ' + r.out.trim().slice(-200) };
     return JSON.parse(await fsp.readFile(out, 'utf8'));
   } catch (e) {
@@ -489,16 +491,16 @@ ipcMain.handle('fitsound-get', () => {
   return s ? { name: path.parse(s.preset).name, plugin: path.parse(s.plugin).name } : null;
 });
 /** { step, notes } (resynth's, times in seconds from the start of the render) → { wav } or { error }. */
-ipcMain.handle('fitsound-render', async (_e, fit) => {
+ipcMain.handle('fitsound-render', async (_e, notes) => {
   const s = fitSound();
   if (!s) return { error: 'No plugin sound is set' };
   const tmp = await fsp.mkdtemp(path.join(app.getPath('temp'), 'beatmaker-fitsound-'));
   try {
-    const input = path.join(tmp, 'fit.json');
+    const input = path.join(tmp, 'notes.json');
     const out = path.join(tmp, 'out.wav');
-    await fsp.writeFile(input, JSON.stringify(fit));
+    await fsp.writeFile(input, JSON.stringify(notes));
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
-    const r = await run(path.join(sepRoot(), 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'vstfit.py'), 'render', s.plugin, s.preset, input, out], { spawn: { env } });
+    const r = await run(path.join(sepRoot(), 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'vstfit.py'), s.plugin, s.preset, input, out], { spawn: { env } });
     if (r.code !== 0 || !fs.existsSync(out)) return { error: 'It failed: ' + r.out.trim().slice(-200) };
     return { wav: new Uint8Array(await fsp.readFile(out)) };
   } catch (e) {

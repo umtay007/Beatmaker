@@ -15,8 +15,6 @@ export interface VoiceArgs {
   glideFrom?: number;
   /** The track's fitted sound, for the 'fitted' instrument. */
   fitted?: FittedSound;
-  /** The note's own level curve (see Note.shape). */
-  shape?: number[];
 }
 
 export interface Voice {

@@ -16,9 +16,6 @@ export interface Note {
   dur: number;
   /** Velocity 0..1. */
   vel: number;
-  /** Fitted sounds only: this note's own level over time, against its velocity (1 = the velocity), one value
-   *  every `step` seconds of the track's fitted sound. Without it the sound's own envelope plays. */
-  shape?: number[];
 }
 
 export type TrackKind = 'drums' | 'synth';
@@ -30,6 +27,8 @@ export interface FittedSound {
   /** A note's level from its start, one value every `step` seconds (it rises to the first from nothing, and holds the last). */
   envelope: number[];
   step: number;
+  /** Cents between the outermost of five slightly detuned voices, spread left to right (0 or absent: one voice). */
+  unison?: number;
 }
 
 export interface Track {

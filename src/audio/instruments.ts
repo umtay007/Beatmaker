@@ -590,8 +590,10 @@ for (const def of SAMPLED) {
   });
 }
 
-// A sound fitted to a recording (the track carries it: see FittedSound): its overtones as one wave, and each
-// note's level drawn from its envelope curve. Without a fitted sound on the track, a plain tone.
+// A sound measured from a recording (the track carries it: see FittedSound): its overtones as one wave, a note's
+// level drawn from its envelope curve, and where the recording beats, five voices a little apart in pitch and
+// spread left to right. Without a fitted sound on the track, a plain tone.
+const UNISON = [[-0.5, -0.9], [-0.19, -0.4], [0, 0], [0.24, 0.4], [0.5, 0.9]]; // [share of the spread, pan]: uneven, so the beating does not pulse
 INSTRUMENTS.push({
   id: 'fitted',
   label: 'Fitted to the song',
@@ -599,17 +601,21 @@ INSTRUMENTS.push({
   octave: 4,
   build(ctx, out, a) {
     const f = a.fitted ?? { harmonics: [1, 0.3, 0.15], envelope: [1, 0.8, 0.7], step: 0.05 };
-    const v = new VoiceKit(ctx, out, a, 0.02);
-    const o = v.osc('sine', 1, 0, wave(ctx, 'fitted:' + f.harmonics.join(), [0, ...f.harmonics]));
+    const v = new VoiceKit(ctx, out, a, 0.05);
+    const shape = wave(ctx, 'fitted:' + f.harmonics.join(), [0, ...f.harmonics]);
     // (No initial .value: that adds an event at the current time, which would overlap the curve of a note scheduled late.)
     const amp = ctx.createGain();
-    // the note's own curve where it has one (a note read from the recording), else the sound's
-    const env = a.shape?.length ? a.shape : f.envelope;
-    const n = a.dur === null ? env.length : Math.min(env.length, Math.max(1, Math.round(a.dur / f.step)));
+    const n = a.dur === null ? f.envelope.length : Math.min(f.envelope.length, Math.max(1, Math.round(a.dur / f.step)));
     const curve = new Float32Array(n + 1);
-    for (let i = 0; i < n; i++) curve[i + 1] = env[i] * a.vel;
+    for (let i = 0; i < n; i++) curve[i + 1] = f.envelope[i] * a.vel;
     amp.gain.setValueCurveAtTime(curve, a.time, n * f.step);
-    o.connect(amp).connect(v.gain(0.3)).connect(v.rel);
+    const voices = f.unison ? UNISON : [[0, 0]];
+    for (const [share, pan] of voices) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = pan;
+      v.osc('sine', 1, share * (f.unison ?? 0), shape).connect(p).connect(amp);
+    }
+    amp.connect(v.gain(0.3 / Math.sqrt(voices.length))).connect(v.rel);
     return v.finish();
   },
 });
