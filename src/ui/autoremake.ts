@@ -351,7 +351,7 @@ export async function autoRemake(
     const span = busiestStretch(store.song, t);
     const all = finderCandidates(t, false);
     const cands =
-      role === 'drums' ? all.map((x) => x.id)
+      role === 'drums' ? all.filter((x) => x.label !== `${store.song.name} drums`).map((x) => x.id) // (not the kit an earlier remake of this song left behind: it is built again below)
       : role === 'bass' ? bassCandidates(t, all.filter((x) => x.group === 'Bass').map((x) => x.id))
       : opts.thorough ? all.filter((x) => x.group !== 'Bass').map((x) => x.id)
       : SHORTLIST[role];
@@ -630,10 +630,13 @@ export async function autoRemake(
         { name: 'chords and melody', tracks: lead, stem: stems.other, lo: 60, hi: 12000, guide: lead[0] },
       ].filter((p) => p.tracks.length);
       const gaps = await fitPartsTone(store.song, bits, off, (t, fit) => store.update(() => {
-        t.eqLow = fit.eqLow;
-        t.eqMid = fit.eqMid;
-        t.eqMidFreq = fit.eqMidFreq;
-        t.eqHigh = fit.eqHigh;
+        // (a sound measured from the stem's own notes keeps its tone: an EQ fitted to the whole stem would chase the bass and drums that bled into it)
+        if (t.instrument !== 'fitted') {
+          t.eqLow = fit.eqLow;
+          t.eqMid = fit.eqMid;
+          t.eqMidFreq = fit.eqMidFreq;
+          t.eqHigh = fit.eqHigh;
+        }
         t.volume = Math.round(Math.max(0.02, Math.min(1.5, t.volume * Math.pow(10, Math.max(-9, Math.min(9, fit.volumeDb)) / 20))) * 1000) / 1000;
       }), (i, n, name) => tone(i / n, name ? `Fitting the tone of the ${name}…` : 'Tone fitted'));
       report.push(`Tone fitted to each part's own stem (average gap in third-octave bands: ${gaps.map((g) => `${g.name} ${g.before.toFixed(1)} → ${g.after.toFixed(1)} dB`).join(', ')})`);
@@ -705,7 +708,8 @@ export async function autoRemake(
   if (stems) {
     step('Balancing the chords and melody…', 0.985);
     try {
-      const pads = store.song.tracks.filter((t) => !t.mute && ['chords', 'melody', 'extra'].includes(roleOf.get(t.id) ?? ''));
+      // (not a sound measured from the stem's own notes: its tone and level are already the stem's, and these bars are mostly the intro)
+      const pads = store.song.tracks.filter((t) => !t.mute && t.instrument !== 'fitted' && ['chords', 'melody', 'extra'].includes(roleOf.get(t.id) ?? ''));
       const fix = await balancePads(store.song, stems, off, pads, (change) => store.update(change));
       if (fix) report.push(`Balance: where only the chords and melody play, their tone is now ${fix.tone[1].toFixed(1)} dB from the original's (was ${fix.tone[0].toFixed(1)}) and their volume ${fix.level < 0 ? 'down' : 'up'} ${Math.abs(fix.level).toFixed(1)} dB`);
     } catch (e) {

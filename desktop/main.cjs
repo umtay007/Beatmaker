@@ -348,9 +348,7 @@ ipcMain.handle('ymt3-run', async (_e, wav, seconds) => {
   try {
     const input = path.join(tmp, 'in.wav');
     const out = path.join(tmp, 'out.json');
-    const gridFile = path.join(tmp, 'grid.json');
     await fsp.writeFile(input, Buffer.from(wav));
-    await fsp.writeFile(gridFile, JSON.stringify(grid));
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', TEMP: tmp, TMP: tmp };
     const r = await run(path.join(root, 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'ymt3.py'), root, input, '0', String(seconds), '2', out], {
       spawn: { env },
@@ -462,7 +460,9 @@ ipcMain.handle('resynth-run', async (_e, wav, grid) => {
   try {
     const input = path.join(tmp, 'in.wav');
     const out = path.join(tmp, 'out.json');
+    const gridFile = path.join(tmp, 'grid.json');
     await fsp.writeFile(input, Buffer.from(wav));
+    await fsp.writeFile(gridFile, JSON.stringify(grid));
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
     const r = await run(path.join(root, 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'resynth.py'), input, out, gridFile], { spawn: { env } });
     if (r.code !== 0 || !fs.existsSync(out)) return { error: 'It failed: ' + r.out.trim().slice(-200) };

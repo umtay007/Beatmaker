@@ -17,6 +17,8 @@ export interface UserKit {
   files: Record<number, string>;
   /** Level per voice after peak normalization (1 = full), for a kit put together from several packs. */
   levels?: Record<number, number>;
+  /** Seconds each voice's hits take to fall 20 dB in the song the kit was made for (recordings are faded to match). */
+  falls?: Record<number, number>;
   created: number;
 }
 
@@ -119,8 +121,8 @@ export function listKits(): Promise<UserKit[]> {
   return all<UserKit>('kits').then((k) => k.sort((a, b) => a.created - b.created));
 }
 
-export async function saveKit(name: string, files: Record<number, string>, levels?: Record<number, number>): Promise<UserKit> {
-  const kit: UserKit = { id: rid('u'), name, files, ...(levels ? { levels } : {}), created: Date.now() };
+export async function saveKit(name: string, files: Record<number, string>, levels?: Record<number, number>, falls?: Record<number, number>): Promise<UserKit> {
+  const kit: UserKit = { id: rid('u'), name, files, ...(levels ? { levels } : {}), ...(falls ? { falls } : {}), created: Date.now() };
   await put('kits', kit);
   return kit;
 }

@@ -57,7 +57,7 @@ export async function fittedParts(c: FittedContext): Promise<string[]> {
     color: c.colors[song.tracks.length % c.colors.length],
     volume: 0.8,
     pan: 0,
-    reverb: 0.15,
+    reverb: 0.3, // the original's chords are wide and far back (as much at the sides as in the middle)
     mute: false,
     solo: false,
     visible: true,

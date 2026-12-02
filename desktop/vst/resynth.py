@@ -146,7 +146,11 @@ def sound(x, notes):
             mine = p + 12 * np.log2(h)
             if any(abs(mine - (q + 12 * np.log2(k))) < 0.7 for q in others for k in range(1, 7)):
                 continue
-            ratios[h - 1].append(peak(f0 * h) / (base + 1e-12))
+            # an overtone is there only if it stands 6 dB clear of what lies just beside it (else the "peak" is the
+            # top of the noise, and sixteen of those make a bright hiss of a sound)
+            f = f0 * h
+            beside = np.concatenate([m[int(f * 0.93 * (1 << 16) / SR):int(f * 0.97 * (1 << 16) / SR)], m[int(f * 1.03 * (1 << 16) / SR):int(f * 1.07 * (1 << 16) / SR)]])
+            ratios[h - 1].append(peak(f) / (base + 1e-12) if peak(f) > 2 * np.median(beside) else 0.0)
         # the fundamental alone, for how the note starts, holds and beats
         band = ss.sosfiltfilt(ss.butter(4, [f0 * 2 ** (-0.6 / 12), f0 * 2 ** (0.6 / 12)], 'bandpass', fs=SR, output='sos'), x[int(s * SR):int(e * SR)])
         env = ss.sosfiltfilt(ss.butter(2, 25, 'lowpass', fs=SR, output='sos'), np.abs(ss.hilbert(band)))

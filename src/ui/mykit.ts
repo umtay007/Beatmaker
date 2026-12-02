@@ -5,13 +5,14 @@
  * match the original better than the best built-in kit did.
  */
 import { partScore } from '../audio/compare';
-import { KIT_BY_ID, registerKit, unregisterKit, type KitDef } from '../audio/drums';
+import { fallTime, KIT_BY_ID, registerKit, unregisterKit, type KitDef } from '../audio/drums';
 import { busyStretches, busiestStretch, findInstrument } from '../audio/finder';
 import { guessVoice } from '../audio/packmap';
 import { userKitDef } from '../audio/packs';
 import { spectralGap } from '../audio/tonepass';
 import { putFile, saveKit } from '../core/library';
 import type { Store } from '../core/store';
+import { Timeline } from '../core/timing';
 import { cloneSong, type Track } from '../core/types';
 import { desktop } from './desktop';
 
@@ -49,6 +50,19 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
   for (const n of c.drums.notes) counts.set(n.pitch, (counts.get(n.pitch) ?? 0) + 1);
   const voices = [...counts].filter(([, n]) => n >= MIN_HITS).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([p]) => p);
   const chosen = new Map<number, { path: string; levelDb: number }>();
+  // How fast each voice's hits die away in the original (the middle one of its hits): recordings that ring longer
+  // are faded to match, before they are compared, so a dry snap is not replaced by a snare with a long tail.
+  const tl = new Timeline(song);
+  const sr = c.stem.sampleRate;
+  const left = c.stem.getChannelData(0);
+  const falls: Record<number, number> = {};
+  for (const v of voices) {
+    const times = c.drums.notes.filter((n) => n.pitch === v).map((n) => tl.tickToSec(n.start) - c.offset);
+    const each = times
+      .map((t) => fallTime(left.subarray(Math.max(0, Math.round((t - 0.005) * sr)), Math.max(0, Math.round((t + 0.6) * sr))), sr))
+      .sort((x, y) => x - y);
+    if (each.length) falls[v] = Math.max(0.02, each[each.length >> 1]);
+  }
 
   for (const [vi, v] of voices.entries()) {
     const tried = spread(files.filter((f) => guessVoice(f.rel) === v), MAX_TRIED);
@@ -62,7 +76,7 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
     track.mute = track.solo = false;
     const ids = tried.map((f, i) => {
       const id = `trykit:${v}:${i}`;
-      const def: KitDef = { id, label: base(f.rel), group: 'Your packs', voices: fb.voices, fallback: fb.id, samples: { fetch: read, files: { [v]: f.path } } };
+      const def: KitDef = { id, label: base(f.rel), group: 'Your packs', voices: fb.voices, fallback: fb.id, samples: { fetch: read, files: { [v]: f.path }, falls } };
       registerKit(def);
       return id;
     });
@@ -86,7 +100,7 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
     levels[v] = Math.max(0.12, Math.min(1, Math.pow(10, (x.levelDb - top) / 20)));
     picks[v] = x.path;
   }
-  const trial: KitDef = { id: 'trykit:all', label: 'Your kit', group: 'Your packs', voices: fb.voices, fallback: fb.id, samples: { fetch: read, files: picks, levels } };
+  const trial: KitDef = { id: 'trykit:all', label: 'Your kit', group: 'Your packs', voices: fb.voices, fallback: fb.id, samples: { fetch: read, files: picks, levels, falls } };
   registerKit(trial);
   let report: string[] = [];
   try {
@@ -130,11 +144,11 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
     // Back to the plain match for the comparison with the built-in kit.
     after = await partScore(solo(trial.id), c.stem, c.offset, 'drums', spans);
     const names = [...chosen.keys()].map((v) => `${NAMES[v] ?? v}: ${base(picks[v].replace(/\\/g, '/'))}`).join(', ');
-    if (after > before + 1) {
+    if (after >= before) {
       // Keep it: the recordings go into the library, so the project carries them.
       const stored: Record<number, string> = {};
       for (const [v, p] of Object.entries(picks)) stored[Number(v)] = await putFile(base(p.replace(/\\/g, '/')) + '.wav', await read(p));
-      const kit = await saveKit(`${song.name} drums`, stored, levels);
+      const kit = await saveKit(`${song.name} drums`, stored, levels, falls);
       registerKit(userKitDef(kit));
       const was = KIT_BY_ID.get(c.drums.instrument)?.label ?? c.drums.instrument;
       c.store.update(() => (c.drums.instrument = kit.id));
