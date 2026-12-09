@@ -496,6 +496,19 @@ export function drumOnsets(buf: Pick<AudioBuffer, 'sampleRate' | 'length' | 'num
   const topOf = (a: Float32Array) => [...a].sort((x, y) => x - y)[Math.floor(n * 0.995)] ?? 0;
   // a band far quieter than the loudest one holds no drum of its own (rumble under a part with no kick)
   const heard = Math.max(topOf(frames.low), topOf(frames.crack), topOf(frames.hat)) - QUIET;
+  const chans = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
+  /** Level (dB) of the 60 ms from `time` on. */
+  const hitLevel = (time: number) => {
+    const a = Math.max(0, Math.round(time * buf.sampleRate));
+    const b = Math.min(buf.length, a + Math.round(0.06 * buf.sampleRate));
+    let e = 0;
+    for (let i = a; i < b; i++) {
+      let v = 0;
+      for (const ch of chans) v += ch[i];
+      e += (v / chans.length) ** 2;
+    }
+    return 10 * Math.log10(e / Math.max(1, b - a) + 1e-12);
+  };
   for (const voice of ['snare', 'kick', 'hat'] as const) {
     const raw = voice === 'snare' ? frames.crack : voice === 'kick' ? frames.low : frames.hat;
     const top = topOf(raw);
@@ -523,17 +536,19 @@ export function drumOnsets(buf: Pick<AudioBuffer, 'sampleRate' | 'length' | 'num
       if (voice === 'hat' && frames.hat[f] < frames.crack[f] - 8 && out.some((o) => o.voice === 'snare' && Math.abs(o.time - time) < 0.03)) continue;
       found.push({ f, time });
     }
-    // How hard each hit plays, from how loud it is beside the voice's loudest (a hit's gain is its velocity to
-    // the power 1.2).
-    const loud = found.map((x) => raw[x.f]).sort((a, b) => a - b)[Math.floor(found.length * 0.95)] ?? 0;
-    for (const x of found) {
+    // How hard each hit plays: the level of the whole hit over its first 60 ms, beside the voice's loudest hits (a
+    // hit's gain is its velocity to the power 1.2). (Read off this voice's band at its loudest frame instead, the
+    // quiet hits of a song came out 3 to 6 dB too loud and the loudest 3 dB too quiet: a flat, polite groove.)
+    const levels = found.map((x) => hitLevel(x.time));
+    const loud = [...levels].sort((a, b) => a - b)[Math.floor(found.length * 0.95)] ?? 0;
+    found.forEach((x, i) => {
       const ring = raw[Math.min(n - 1, x.f + Math.round(0.12 / frames.hop))] - raw[x.f];
-      out.push({ time: x.time, voice, open: voice === 'hat' && ring > -6, vel: Math.max(0.2, Math.min(1, 10 ** ((raw[x.f] - loud) / 24))) });
-    }
+      out.push({ time: x.time, voice, open: voice === 'hat' && ring > -6, vel: Math.max(0.05, Math.min(1, 10 ** ((levels[i] - loud) / 24))) });
+    });
   }
   return out.sort((a, b) => a.time - b.time);
 }
-/** Seconds from the frame where a band climbs fastest to the hit itself (set against hits of known time). */
 /** A band this many dB under the loudest band holds no drum of its own. */
 const QUIET = 32;
+/** Seconds from the frame where a band climbs fastest to the hit itself (set against hits of known time). */
 const ONSET_LEAD = 0.005;

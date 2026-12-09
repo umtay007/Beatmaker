@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('beatmakerDesktop', {
   stem2Send: (job) => ipcRenderer.invoke('stem2-send', job),
   beatsRun: (wav) => ipcRenderer.invoke('beats-run', wav),
   resynthRun: (wav, grid) => ipcRenderer.invoke('resynth-run', wav, grid),
+  drumShape: (wav, parts) => ipcRenderer.invoke('drumshape-run', wav, parts),
   fitSound: () => ipcRenderer.invoke('fitsound-get'),
   fitSoundRender: (notes) => ipcRenderer.invoke('fitsound-render', notes),
   stemClean: (stem, vocals, bpm, offset) => ipcRenderer.invoke('stem-clean', stem, vocals, bpm, offset),

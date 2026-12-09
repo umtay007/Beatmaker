@@ -168,7 +168,9 @@ def sound(x, notes):
         rate = fr[(fr > 1.5) & (fr < 30)][np.argmax(spec[(fr > 1.5) & (fr < 30)])]
         spreads.append(1200 * np.log2(1 + rate / f0))
     harmonics = [1.0] + [round(float(np.median(r)), 4) if len(r) >= 5 else 0.0 for r in ratios[1:]]
-    while len(harmonics) > 4 and harmonics[-1] < 0.01:
+    # under -32 dB an overtone is a stray reading on a few notes: sixteen of those make a faint ladder the song does not have
+    harmonics = [h if h >= 0.025 else 0.0 for h in harmonics]
+    while len(harmonics) > 4 and harmonics[-1] == 0:
         harmonics.pop()
     # beating under an eighth of the level is a steady single voice
     unison = float(np.median(spreads)) if beats and np.median(beats) >= 0.125 else 0.0

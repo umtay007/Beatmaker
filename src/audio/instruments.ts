@@ -591,9 +591,9 @@ for (const def of SAMPLED) {
 }
 
 // A sound measured from a recording (the track carries it: see FittedSound): its overtones as one wave, a note's
-// level drawn from its envelope curve, and where the recording beats, five voices a little apart in pitch and
-// spread left to right. Without a fitted sound on the track, a plain tone.
-const UNISON = [[-0.5, -0.9], [-0.19, -0.4], [0, 0], [0.24, 0.4], [0.5, 0.9]]; // [share of the spread, pan]: uneven, so the beating does not pulse
+// level drawn from its envelope curve, and where the recording beats, three voices a little apart in pitch: one
+// left, one right, one in the middle (off-centre in pitch, so the beating does not pulse evenly). Without a
+// fitted sound on the track, a plain tone.
 INSTRUMENTS.push({
   id: 'fitted',
   label: 'Fitted to the song',
@@ -609,13 +609,21 @@ INSTRUMENTS.push({
     const curve = new Float32Array(n + 1);
     for (let i = 0; i < n; i++) curve[i + 1] = f.envelope[i] * a.vel;
     amp.gain.setValueCurveAtTime(curve, a.time, n * f.step);
-    const voices = f.unison ? UNISON : [[0, 0]];
-    for (const [share, pan] of voices) {
-      const p = ctx.createStereoPanner();
-      p.pan.value = pan;
-      v.osc('sine', 1, share * (f.unison ?? 0), shape).connect(p).connect(amp);
+    if (f.unison) {
+      // (three oscillators into a two-channel merger: a panner per voice made a song render several times slower)
+      const sides = ctx.createChannelMerger(2);
+      v.osc('sine', 1, -0.5 * f.unison, shape).connect(sides, 0, 0);
+      v.osc('sine', 1, 0.5 * f.unison, shape).connect(sides, 0, 1);
+      const middle = v.gain(0.7);
+      v.osc('sine', 1, 0.12 * f.unison, shape).connect(middle);
+      middle.connect(sides, 0, 0);
+      middle.connect(sides, 0, 1);
+      sides.connect(amp);
+      amp.connect(v.gain(0.2)).connect(v.rel);
+    } else {
+      v.osc('sine', 1, 0, shape).connect(amp);
+      amp.connect(v.gain(0.3)).connect(v.rel);
     }
-    amp.connect(v.gain(0.3 / Math.sqrt(voices.length))).connect(v.rel);
     return v.finish();
   },
 });

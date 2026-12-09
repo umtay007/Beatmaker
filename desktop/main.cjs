@@ -451,6 +451,36 @@ ipcMain.handle('beats-run', async (_e, wav) => {
   }
 });
 
+// Drum recordings shaped to the hits of a drum stem (vst/drumshape.py, in the --sep folder's Python).
+/** wav bytes and [{ key, name, times, sample bytes }] → { parts: [{ key, wav bytes }] }, or { error }. */
+ipcMain.handle('drumshape-run', async (_e, wav, parts) => {
+  const root = sepRoot();
+  if (!root) return { error: 'Not set up (start Beatmaker once with --sep <folder>)' };
+  const tmp = await fsp.mkdtemp(path.join(app.getPath('temp'), 'beatmaker-drumshape-'));
+  try {
+    const input = path.join(tmp, 'in.wav');
+    const out = path.join(tmp, 'out.json');
+    await fsp.writeFile(input, Buffer.from(wav));
+    const job = [];
+    for (const [i, p] of parts.entries()) {
+      // (only the extension of the name is kept: it tells the decoder what the file is)
+      const file = path.join(tmp, 'sample' + i + (/\.(wav|mp3|flac|ogg|aif|aiff|m4a)$/i.exec(String(p.name)) || ['.wav'])[0].toLowerCase());
+      await fsp.writeFile(file, Buffer.from(p.sample));
+      job.push({ key: String(p.key), times: p.times, sample: file });
+    }
+    await fsp.writeFile(path.join(tmp, 'job.json'), JSON.stringify(job));
+    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
+    const r = await run(path.join(root, 'venv', 'Scripts', 'python.exe'), [path.join(path.dirname(vstScript()), 'drumshape.py'), input, path.join(tmp, 'job.json'), out], { spawn: { env } });
+    if (r.code !== 0 || !fs.existsSync(out)) return { error: 'It failed: ' + r.out.trim().slice(-200) };
+    const done = JSON.parse(await fsp.readFile(out, 'utf8'));
+    return { parts: await Promise.all(done.map(async (d) => ({ key: d.key, wav: new Uint8Array(await fsp.readFile(d.wav)) }))) };
+  } catch (e) {
+    return { error: String(e && e.message) };
+  } finally {
+    void fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 // A melodic part read as notes on sounds fitted to it (vst/resynth.py, in the --sep folder's Python).
 /** wav bytes → { step, harmonics, kinds, notes } (see resynth.py), or { error }. */
 ipcMain.handle('resynth-run', async (_e, wav, grid) => {

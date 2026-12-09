@@ -48,6 +48,8 @@ export interface DesktopApi {
   fitSound(): Promise<{ name: string; plugin: string } | null>;
   /** Notes [pitch, start s, end s, velocity 0..1] (times from the start of the render) played with that preset: WAV bytes. */
   fitSoundRender(notes: number[][]): Promise<{ wav?: Uint8Array; error?: string }>;
+  /** Drum recordings shaped to the hits of a drum stem (WAV bytes): each part is a recording's file bytes and name, and the seconds where that drum hits. */
+  drumShape(wav: Uint8Array, parts: { key: string; name: string; times: number[]; sample: Uint8Array }[]): Promise<{ parts?: { key: string; wav: Uint8Array }[]; error?: string }>;
   /** A melodic part (WAV bytes) read as held chord notes on the 8th-note lines given (seconds into it), with the sound measured from it: notes are [pitch, start s, end s, level 0..1]. */
   resynthRun(wav: Uint8Array, grid: number[]): Promise<{ step?: number; harmonics?: number[]; envelope?: number[]; attack?: number; unison?: number; notes?: [number, number, number, number][]; error?: string }>;
   /** Package four parts as a Stem2 track and, if the speaker is plugged in as a USB drive, copy it on (a new folder only). */

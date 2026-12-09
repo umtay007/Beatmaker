@@ -6,14 +6,15 @@
  */
 import { partScore } from '../audio/compare';
 import { fallTime, KIT_BY_ID, registerKit, unregisterKit, type KitDef } from '../audio/drums';
-import { busyStretches, busiestStretch, findInstrument } from '../audio/finder';
+import { busyStretches, busiestStretch, findInstrument, mono, RATE, resampled } from '../audio/finder';
 import { guessVoice } from '../audio/packmap';
+import { encodeWav, renderSong } from '../audio/render';
 import { userKitDef } from '../audio/packs';
 import { spectralGap } from '../audio/tonepass';
 import { putFile, saveKit } from '../core/library';
 import type { Store } from '../core/store';
 import { Timeline } from '../core/timing';
-import { cloneSong, type Track } from '../core/types';
+import { BAR, cloneSong, type Track } from '../core/types';
 import { desktop } from './desktop';
 
 export interface KitContext {
@@ -56,12 +57,14 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
   const sr = c.stem.sampleRate;
   const left = c.stem.getChannelData(0);
   const falls: Record<number, number> = {};
+  const timesOf = new Map<number, number[]>();
   for (const v of voices) {
     const times = c.drums.notes.filter((n) => n.pitch === v).map((n) => tl.tickToSec(n.start) - c.offset);
     const each = times
       .map((t) => fallTime(left.subarray(Math.max(0, Math.round((t - 0.005) * sr)), Math.max(0, Math.round((t + 0.6) * sr))), sr))
       .sort((x, y) => x - y);
     if (each.length) falls[v] = Math.max(0.02, each[each.length >> 1]);
+    timesOf.set(v, times);
   }
 
   for (const [vi, v] of voices.entries()) {
@@ -100,7 +103,23 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
     levels[v] = Math.max(0.12, Math.min(1, Math.pow(10, (x.levelDb - top) / 20)));
     picks[v] = x.path;
   }
-  const trial: KitDef = { id: 'trykit:all', label: 'Your kit', group: 'Your packs', voices: fb.voices, fallback: fb.id, samples: { fetch: read, files: picks, levels, falls } };
+  // The winners then take on the shape of the original's hits (vst/drumshape.py, where the --sep tools are set up):
+  // how each is spread over pitch and time, so a clap's mids may ring on while its highs are cut short, as in the
+  // song. A recording shaped this way needs no fading.
+  const shaped = new Map<string, ArrayBuffer>();
+  if (app.drumShape && (await app.devocalReady())) {
+    try {
+      const parts = await Promise.all([...chosen].map(async ([v, x]) => ({ key: String(v), name: x.path.split(/[\\/]/).pop()!, times: timesOf.get(v) ?? [], sample: new Uint8Array(await read(x.path)) })));
+      const res = await app.drumShape(new Uint8Array(await encodeWav(c.stem).arrayBuffer()), parts);
+      if (res.error) console.warn('Shaping the drum sounds failed', res.error);
+      for (const part of res.parts ?? []) shaped.set(picks[Number(part.key)], part.wav.buffer.slice(part.wav.byteOffset, part.wav.byteOffset + part.wav.byteLength) as ArrayBuffer);
+    } catch (e) {
+      console.warn('Shaping the drum sounds failed', e);
+    }
+  }
+  const fetchPick = async (p: string) => shaped.get(p)?.slice(0) ?? read(p);
+  const kitFalls = shaped.size === chosen.size ? undefined : falls;
+  const trial: KitDef = { id: 'trykit:all', label: 'Your kit', group: 'Your packs', voices: fb.voices, fallback: fb.id, samples: { fetch: fetchPick, files: picks, levels, falls: kitFalls } };
   registerKit(trial);
   let report: string[] = [];
   try {
@@ -145,14 +164,28 @@ export async function buildKitFromLibrary(c: KitContext): Promise<string[]> {
     after = await partScore(solo(trial.id), c.stem, c.offset, 'drums', spans);
     const names = [...chosen.keys()].map((v) => `${NAMES[v] ?? v}: ${base(picks[v].replace(/\\/g, '/'))}`).join(', ');
     if (after >= before) {
+      // As loud as the original's drums, with the fader at 1 or under: the fader stops at 1.5 and the steps after this
+      // one need room to move it, so what the fader cannot give goes into the kit's own levels. (With every hit as
+      // hard as the original plays it, only the hardest few play at full strength, and a kit of recordings brought
+      // to one peak was 3.5 dB short with the fader at its stop.)
+      const seconds = Math.min(tl.tickToSec(song.bars * BAR), c.stem.duration + c.offset);
+      const rms = (x: Float32Array) => Math.sqrt(x.reduce((sum, v) => sum + v * v, 0) / Math.max(1, x.length));
+      const ours = rms(mono(await renderSong(solo(trial.id), { from: 0, to: seconds, tail: 0, dynamics: false, sampleRate: RATE }), 0, seconds));
+      const theirs = rms(await resampled(c.stem, -c.offset, seconds - c.offset));
+      let volume = c.drums.volume;
+      if (ours > 0 && theirs > 0) {
+        const want = (c.drums.volume * theirs) / ours;
+        volume = Math.round(Math.max(0.02, Math.min(1, want)) * 1000) / 1000;
+        for (const v of Object.keys(levels)) levels[Number(v)] *= want / volume;
+      }
       // Keep it: the recordings go into the library, so the project carries them.
       const stored: Record<number, string> = {};
-      for (const [v, p] of Object.entries(picks)) stored[Number(v)] = await putFile(base(p.replace(/\\/g, '/')) + '.wav', await read(p));
-      const kit = await saveKit(`${song.name} drums`, stored, levels, falls);
+      for (const [v, p] of Object.entries(picks)) stored[Number(v)] = await putFile(base(p.replace(/\\/g, '/')) + '.wav', await fetchPick(p));
+      const kit = await saveKit(`${song.name} drums`, stored, levels, kitFalls);
       registerKit(userKitDef(kit));
       const was = KIT_BY_ID.get(c.drums.instrument)?.label ?? c.drums.instrument;
-      c.store.update(() => (c.drums.instrument = kit.id));
-      report = [`Drums: your own sounds (${names}), matching the original ${Math.round(after)} of 100 (the best built-in kit, ${was}: ${Math.round(before)})`];
+      c.store.update(() => Object.assign(c.drums, { instrument: kit.id, volume }));
+      report = [`Drums: your own sounds (${names})${shaped.size ? ', each shaped to the original’s hits' : ''}, matching the original ${Math.round(after)} of 100 (the best built-in kit, ${was}: ${Math.round(before)})`];
     } else {
       report = [`Drums: your own sounds (${names}) matched ${Math.round(after)} of 100, no better than the built-in kit (${Math.round(before)}), so the built-in kit stays`];
     }
