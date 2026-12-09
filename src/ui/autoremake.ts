@@ -20,7 +20,7 @@ import { Attacks, compareRemake, describeComparison, partScore, type Role } from
 import { struckParts } from './ymt3parts';
 import { applyVstSounds } from './vstparts';
 import { fittedParts } from './fittedparts';
-import { buildKitFromLibrary } from './mykit';
+import { buildKitFromLibrary, shapedKits } from './mykit';
 import { balancePads } from '../audio/balance';
 import { followLevels } from '../audio/follow';
 import { desktop } from './desktop';
@@ -630,13 +630,14 @@ export async function autoRemake(
         { name: 'chords and melody', tracks: lead, stem: stems.other, lo: 60, hi: 12000, guide: lead[0] },
       ].filter((p) => p.tracks.length);
       const gaps = await fitPartsTone(store.song, bits, off, (t, fit) => store.update(() => {
-        // (a sound measured from the stem's own notes keeps its tone: an EQ fitted to the whole stem would chase the bass and drums that bled into it)
-        if (t.instrument !== 'fitted') {
-          t.eqLow = fit.eqLow;
-          t.eqMid = fit.eqMid;
-          t.eqMidFreq = fit.eqMidFreq;
-          t.eqHigh = fit.eqHigh;
-        }
+        // (A sound measured from the stem's own notes or hits keeps its tone and its level, which were set against the
+        // stem already: an EQ fitted to the whole stem would chase what bled into it, or a drum the remake does not
+        // have, and dull everything else to make room; and the volume change goes with that EQ.)
+        if (t.instrument === 'fitted' || shapedKits.has(t.instrument)) return;
+        t.eqLow = fit.eqLow;
+        t.eqMid = fit.eqMid;
+        t.eqMidFreq = fit.eqMidFreq;
+        t.eqHigh = fit.eqHigh;
         t.volume = Math.round(Math.max(0.02, Math.min(1.5, t.volume * Math.pow(10, Math.max(-9, Math.min(9, fit.volumeDb)) / 20))) * 1000) / 1000;
       }), (i, n, name) => tone(i / n, name ? `Fitting the tone of the ${name}…` : 'Tone fitted'));
       report.push(`Tone fitted to each part's own stem (average gap in third-octave bands: ${gaps.map((g) => `${g.name} ${g.before.toFixed(1)} → ${g.after.toFixed(1)} dB`).join(', ')})`);

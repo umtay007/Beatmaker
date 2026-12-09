@@ -526,6 +526,13 @@ export function drumOnsets(buf: Pick<AudioBuffer, 'sampleRate' | 'length' | 'num
       let peak = true;
       for (let k = f - BACK; peak && k <= f + BACK; k++) if (rise[k] > rise[f] || (rise[k] === rise[f] && k < f)) peak = false;
       if (!peak) continue;
+      // A snare or clap is louder in the crack band than in the highs: 5 dB the other way and it is a hi-hat's own
+      // lower end (in one song 200 hat ticks were read as soft snares, and the snare sound was then shaped to them).
+      if (voice === 'snare') {
+        let highs = -200;
+        for (let k = Math.max(0, f - 2); k <= Math.min(n - 1, f + 4); k++) highs = Math.max(highs, frames.hat[k]);
+        if (frames.crack[f] < highs - 5) continue;
+      }
       // A kick is louder in the lows than in the crack band: a clap's body or a voice's rumble is not one.
       if (voice === 'kick' && frames.low[f] < frames.crack[f]) continue;
       // the hit starts where the level climbs fastest on the way up
@@ -539,11 +546,17 @@ export function drumOnsets(buf: Pick<AudioBuffer, 'sampleRate' | 'length' | 'num
     // How hard each hit plays: the level of the whole hit over its first 60 ms, beside the voice's loudest hits (a
     // hit's gain is its velocity to the power 1.2). (Read off this voice's band at its loudest frame instead, the
     // quiet hits of a song came out 3 to 6 dB too loud and the loudest 3 dB too quiet: a flat, polite groove.)
+    // A hi-hat that lands with a snare or kick cannot be measured (the level there is the other drum's): it plays
+    // as hard as the hats around it usually do, and does not set what "loudest" means for the hats.
+    const under = found.map((x) => voice === 'hat' && out.some((o) => Math.abs(o.time - x.time) < 0.03));
     const levels = found.map((x) => hitLevel(x.time));
-    const loud = [...levels].sort((a, b) => a - b)[Math.floor(found.length * 0.95)] ?? 0;
+    const clear = levels.filter((_, i) => !under[i]).sort((a, b) => a - b);
+    const loud = clear[Math.floor(clear.length * 0.95)] ?? 0;
+    const usual = clear[clear.length >> 1] ?? loud;
     found.forEach((x, i) => {
       const ring = raw[Math.min(n - 1, x.f + Math.round(0.12 / frames.hop))] - raw[x.f];
-      out.push({ time: x.time, voice, open: voice === 'hat' && ring > -6, vel: Math.max(0.05, Math.min(1, 10 ** ((levels[i] - loud) / 24))) });
+      const level = under[i] ? usual : levels[i];
+      out.push({ time: x.time, voice, open: voice === 'hat' && ring > -6, vel: Math.max(0.05, Math.min(1, 10 ** ((level - loud) / 24))) });
     });
   }
   return out.sort((a, b) => a.time - b.time);

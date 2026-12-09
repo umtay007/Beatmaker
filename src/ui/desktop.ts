@@ -50,8 +50,8 @@ export interface DesktopApi {
   fitSoundRender(notes: number[][]): Promise<{ wav?: Uint8Array; error?: string }>;
   /** Drum recordings shaped to the hits of a drum stem (WAV bytes): each part is a recording's file bytes and name, and the seconds where that drum hits. */
   drumShape(wav: Uint8Array, parts: { key: string; name: string; times: number[]; sample: Uint8Array }[]): Promise<{ parts?: { key: string; wav: Uint8Array }[]; error?: string }>;
-  /** A melodic part (WAV bytes) read as held chord notes on the 8th-note lines given (seconds into it), with the sound measured from it: notes are [pitch, start s, end s, level 0..1]. */
-  resynthRun(wav: Uint8Array, grid: number[]): Promise<{ step?: number; harmonics?: number[]; envelope?: number[]; attack?: number; unison?: number; notes?: [number, number, number, number][]; error?: string }>;
+  /** A melodic part (WAV bytes) read as held chord notes on the 8th-note lines given (seconds into it), with the sound measured from it: the chords, then a layer above them if there is one; notes are [pitch, start s, end s, level 0..1]. */
+  resynthRun(wav: Uint8Array, grid: number[]): Promise<{ step?: number; layers?: { harmonics: number[]; envelope: number[]; attack: number; unison: number; notes: [number, number, number, number][] }[]; error?: string }>;
   /** Package four parts as a Stem2 track and, if the speaker is plugged in as a USB drive, copy it on (a new folder only). */
   stem2Send(job: { stems: Record<string, Uint8Array>; title: string; artist: string; bpm: number; bars: number[]; key: string; tonality: string }): Promise<{ folder?: string; copied?: boolean; drive?: string; seconds?: number; error?: string }>;
   /** Analyze a vocal against its beat, build a chain from the findings and render before / after (WAV bytes in and out). */
