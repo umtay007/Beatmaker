@@ -158,6 +158,13 @@ export class Editor {
     this.invalidate();
   }
 
+  revealTick(tick: number): void {
+    const visible = Math.max(0, this.w - GUTTER) / this.pxPerTick;
+    this.scrollX = tick - visible * 0.2;
+    this.clampScroll();
+    this.dirty = true;
+  }
+
   private clampScroll(): void {
     const maxY = Math.max(0, this.rows * this.rowH - this.gridH);
     this.scrollY = Math.max(0, Math.min(maxY, this.scrollY));
@@ -1026,6 +1033,31 @@ export class Editor {
         ctx.textBaseline = 'middle';
         ctx.fillText(noteName(n.pitch, flats), x0 + 4, y + rowH / 2 + 0.5);
       }
+    }
+
+    // Show measured 808 bends in pitch space. The note block remains the edit target.
+    if (!drums && t.toneMatch?.preset === t.instrument && t.toneMatch.mix > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(GUTTER, RULER, W - GUTTER, this.gridH);
+      ctx.clip();
+      const depth = t.toneMatch.bendDepth ?? 1;
+      for (const n of t.notes) {
+        if (!n.tone?.sub || this.tickToX(n.start + n.dur) < GUTTER || this.tickToX(n.start) > W) continue;
+        const bends = n.tone.cents;
+        const base = this.rowToY(this.pitchToRow(n.pitch)) + rowH / 2;
+        ctx.beginPath();
+        bends.forEach((c, i) => {
+          const x = this.tickToX(n.start + i * n.dur / (bends.length - 1));
+          const y = base - c * depth * rowH / 100;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Hover cell

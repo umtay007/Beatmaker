@@ -12,6 +12,7 @@ import { h, icon, showMenu, showPopover, type MenuItem } from './dom';
 import type { Editor } from './editor';
 import { replaceSamplerSound, showSamplerEditor } from './samplerui';
 import { instrumentOptions } from './tracks';
+import { showVst } from './vst';
 
 const GRIDS: [number, string][] = [
   [PPQ, '1/4'],
@@ -38,6 +39,7 @@ const LOAD_PACK = '__pack__';
 function fxActive(t: Track): boolean {
   return (
     (t.echo ?? 0) > 0 ||
+    (t.toneMatch?.preset === t.instrument && t.toneMatch.mix > 0) ||
     (t.kind === 'synth' && ((t.tune ?? 0) !== 0 || (t.release ?? 0) > 0)) ||
     (t.duck ?? 0) > 0 ||
     [t.eqLow, t.eqMid, t.eqHigh, t.res].some((v) => (v ?? 0) !== 0) ||
@@ -324,6 +326,22 @@ export class EditorBar {
         'div',
         null,
         h('div', { class: 'pop-title' }, `${first.name} · FX`),
+          first.drumMatch?.preset === first.instrument && row('Kit tuning', {
+            min:-12, max:12, step:1, get:()=>t().drumMatch?.tune ?? 0,
+            set:v=>{ const kit=t().drumMatch; if (kit) kit.tune=v; }, fmt:v=>v+' st', reset:0,
+          }),
+          first.drumMatch?.preset === first.instrument && row('Kit decay', {
+            min:0.1, max:1, step:0.01, get:()=>t().drumMatch?.decay ?? 1,
+            set:v=>{ const kit=t().drumMatch; if (kit) kit.decay=v; }, fmt:pct, reset:1,
+          }),
+          first.toneMatch?.preset === first.instrument && first.notes.some(n=>n.tone?.sub) && row('Bend depth', {
+            min:0, max:1.5, step:0.01, get:()=>t().toneMatch?.bendDepth ?? 1,
+            set:v=>{ const match=t().toneMatch; if (match) match.bendDepth=v; }, fmt:pct, reset:1,
+          }),
+        first.toneMatch?.preset === first.instrument && row('Harmonics', {
+          min: 0, max: 1, step: 0.01, get: () => t().toneMatch?.mix ?? 0,
+          set: v => { const match = t().toneMatch; if (match) match.mix = v; }, fmt: pct, reset: 0,
+        }),
         row('Echo send', { min: 0, max: 1, step: 0.01, get: () => t().echo ?? 0, set: (v) => (t().echo = v), fmt: pct, reset: 0 }),
         first.kind === 'synth'
           ? row('Fine tune', { min: -100, max: 100, step: 1, get: () => t().tune ?? 0, set: (v) => (t().tune = v), fmt: (v) => `${v > 0 ? '+' : ''}${v} ct`, reset: 0 })
@@ -359,6 +377,7 @@ export class EditorBar {
     const e = this.editor;
     const t = this.store.track;
     showMenu(anchor, [
+      { label: 'VST3 instrument or effect…', icon: 'sliders', action: () => showVst(this.store,this.engine) },
       { label: 'Select all', hint: 'Ctrl+A', action: () => e.selectAll() },
       { label: 'Duplicate selection', hint: 'Ctrl+D', icon: 'duplicate', action: () => e.duplicate() },
       { label: 'Quantize to grid', hint: 'Q', icon: 'magnet', action: () => e.quantize() },

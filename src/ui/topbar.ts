@@ -1,5 +1,12 @@
 import { showLyrics } from './lyricsui';
 import { showRemake } from './remakeui';
+import { showRemix } from './studio';
+import { showBuildSong } from './formui';
+import { showProducer } from './producerui';
+import { showAsk } from './askui';
+import { showCritique } from './critiqueui';
+import { autoMix } from '../audio/automix';
+import { showVst } from './vst';
 import type { AudioEngine } from '../audio/engine';
 import { GENRES } from '../beats/generator';
 import type { Store } from '../core/store';
@@ -7,7 +14,7 @@ import { formatTime } from '../core/timing';
 import { BAR, PPQ, STEP } from '../core/types';
 import { AbPanel } from './abpanel';
 import type { Actions } from './actions';
-import { h, icon, modal, showMenu, type MenuItem } from './dom';
+import { h, icon, modal, showMenu, toast, type MenuItem } from './dom';
 
 export class TopBar {
   readonly el: HTMLElement;
@@ -64,7 +71,7 @@ export class TopBar {
       icon('sparkle', 16),
       h('span', { class: 'hide-sm' }, 'Generate'),
     );
-    const fileBtn = h('button', { class: 'btn', onclick: (e: MouseEvent) => this.fileMenu(e.currentTarget as HTMLElement) }, icon('file', 16), h('span', { class: 'hide-sm' }, 'File'), icon('chevron', 14));
+    const fileBtn = h('button', { class: 'btn', 'aria-label': 'File', title: 'File', onclick: (e: MouseEvent) => this.fileMenu(e.currentTarget as HTMLElement) }, icon('file', 16), h('span', { class: 'hide-sm' }, 'File'), icon('chevron', 14));
     const exp = h('button', { class: 'btn btn-primary', onclick: () => actions.exportVideo(), title: 'Export the music video' }, icon('film', 16), h('span', { class: 'hide-sm' }, 'Export video'));
     const help = btn('keyboard', 'Shortcuts & help (?)', () => showHelp());
 
@@ -79,7 +86,7 @@ export class TopBar {
       ),
       h('div', { class: 'transport' }, stopBtn, this.playBtn, this.loopBtn, this.recBtn, this.metroBtn, clock, tempo, this.abBtn),
       h('div', { class: 'spacer' }),
-      h('div', { class: 'actions' }, this.undoBtn, this.redoBtn, h('span', { class: 'hide-md', style: { width: '6px' } }), gen, fileBtn, exp, help),
+      h('div', { class: 'actions' }, this.undoBtn, this.redoBtn, h('button',{class:'btn remix-launch',onclick:()=>showRemix(store,engine)},'Remix'), gen, fileBtn, exp, help),
     );
 
     window.addEventListener('beatmaker:ab-open', () => this.ab.open());
@@ -140,8 +147,26 @@ export class TopBar {
       hint: `${g.bpm[0]}–${g.bpm[1]}`,
       action: () => this.actions.generate({ genre: g.id, bars: 8, key: null, scale: null, bpm: null }),
     }));
+    items.push('-', { label: 'Build full song from this beat…', icon: 'sparkle', action: () => showBuildSong(this.store) });
     items.push('-', { label: 'More options…', icon: 'sparkle', action: () => this.store.setUI({ inspectorTab: 'beat' }) });
     showMenu(anchor, items);
+  }
+
+  private async autoMix(): Promise<void> {
+    toast('Mixing: listening to each part…');
+    try {
+      const { song, report } = await autoMix(this.store.song);
+      this.store.update((s) => {
+        for (const t of s.tracks) {
+          const m = song.tracks.find((x) => x.id === t.id);
+          if (m) Object.assign(t, { volume: m.volume, duck: m.duck });
+        }
+        s.master = song.master;
+      });
+      toast(`Mixed: ${report.length > 4 ? `${report.length - 1} faders moved, ${report[report.length - 1]}` : report.join(', ') || 'already balanced'}. Ctrl+Z undoes it.`, 'ok', 6000);
+    } catch (e) {
+      toast(`Couldn't mix: ${(e as Error).message}`, 'error', 4000);
+    }
   }
 
   private fileMenu(anchor: HTMLElement): void {
@@ -154,6 +179,13 @@ export class TopBar {
       { label: 'Import MIDI…', icon: 'upload', action: () => a.pickAndOpen('.mid,.midi,audio/midi') },
       { label: 'Load reference audio…', icon: 'wave', action: () => a.pickAndOpen('') },
       { label: 'Remake a song automatically…', icon: 'sparkle', action: () => showRemake(this.store, this.engine, a, () => this.ab.open()) },
+      { label: 'Voice memo → song…', icon: 'mic', hint: 'five versions', action: () => showProducer(this.store, this.engine, a.palette()) },
+      { label: 'Build full song…', icon: 'sparkle', hint: 'intro, hooks, switches', action: () => showBuildSong(this.store) },
+      { label: 'Ask the producer…', icon: 'sparkle', hint: '“808 louder”', action: () => showAsk(this.store) },
+      { label: 'Auto mix', icon: 'sliders', hint: 'set the faders', action: () => void this.autoMix() },
+      { label: 'Critique my song…', icon: 'wave', hint: 'weak spots + fixes', action: () => showCritique(this.store) },
+      { label: 'Remix studio…', icon: 'sparkle', action: () => showRemix(this.store,this.engine) },
+      { label: 'VST3 on selected track…', icon: 'sliders', action: () => showVst(this.store,this.engine) },
       { label: 'Load drum pack…', icon: 'drum', hint: 'any sample pack', action: () => a.loadDrumPack() },
       { label: 'Lyrics…', icon: 'mic', hint: 'shown in the video', action: () => showLyrics(this.store, this.engine) },
       '-',
@@ -161,6 +193,7 @@ export class TopBar {
       { label: 'Export WAV', icon: 'wave', action: () => a.exportWav() },
       { label: 'Export MP3', icon: 'wave', hint: '256 kbps', action: () => void a.exportMp3() },
       { label: 'Export stems', icon: 'wave', hint: 'a WAV per track', action: () => a.exportStems() },
+      { label: 'Export REAPER project', icon: 'wave', hint: 'stems + MIDI, .rpp', action: () => void a.exportStems(true) },
       { label: 'Export MIDI', icon: 'music', action: () => a.exportMidi() },
       { label: 'Export MIDI per track', icon: 'music', hint: 'a .mid per track', action: () => void a.exportMidiTracks() },
     ]);

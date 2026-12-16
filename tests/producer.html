@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Producer run</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { planVersions, makeVersion, tempoFor, rememberKept, loadPreferences, describePlan, explainVersion } from '/src/beats/producer.ts';
+import { Timeline } from '/src/core/timing.ts';
+import { BAR, PPQ } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result'), done=[];
+const palette=['#f55','#5f5','#55f','#ff5','#5ff','#f5f'];
+const saved=localStorage.getItem('beatmaker.producer.kept');
+try {
+  localStorage.removeItem('beatmaker.producer.kept');
+  const notes=[60,62,64,67,69,67,64,62,60,64,67,72,71,69,67,64].map((p,i)=>({id:i+1,pitch:p,start:i*PPQ,dur:PPQ-8,vel:.8}));
+  const memo={kind:'melody',notes,bpm:120,key:0,scale:'major',name:'Memo'};
+  const plans=planVersions(memo,5,2,11);
+  assert(plans.length===5&&new Set(plans.map(p=>p.genre)).size===5,'five different styles: '+plans.map(p=>p.genre));
+  assert(plans.every(p=>p.switches.length===2),'two switches each');
+  assert(new Set(plans.flatMap(p=>p.switches)).size===3,'all switch kinds used');
+  done.push(plans.map(describePlan).join(' | '));
+
+  assert(tempoFor('trap',72)===144&&tempoFor('house',120)===120&&tempoFor('lofi',160)===80,'tempo choice '+[tempoFor('trap',72),tempoFor('house',120),tempoFor('lofi',160)]);
+  done.push('tempos');
+
+  for(const plan of plans){
+    const song=makeVersion(memo,plan,{seconds:180,palette});
+    const sec=new Timeline(song).tickToSec(song.bars*BAR);
+    assert(sec>165&&sec<195,plan.genre+' length '+sec);
+    const mel=song.tracks.find(t=>t.name==='Melody');
+    assert(mel&&mel.notes.length>=notes.length*3,plan.genre+' melody across the song: '+mel?.notes.length);
+    const pcs=new Set(mel.notes.map(n=>n.pitch%12));
+    assert([...pcs].every(p=>[0,2,4,5,7,9,11].includes(p)),plan.genre+' melody left the key: '+[...pcs]);
+    assert(song.sections.filter(s=>s.name.includes('switch')).length===2,plan.genre+' switches');
+  }
+  const why=explainVersion(memo,plans[0],makeVersion(memo,plans[0],{seconds:180,palette}));
+  assert(why.length>=4&&why.some(w=>/^Tempo/.test(w))&&why.some(w=>/^Chords [A-G]/.test(w))&&why.filter(w=>/^Switch \d at bar \d+/.test(w)).length===2,'explanations: '+why.join(' / '));
+  done.push('5 songs built','why: '+why[1]);
+
+  // A vocal to keep: on a sampler from the first verse, never tiled.
+  const vocal={id:'voc',name:'Memo vocal',kind:'synth',instrument:'sampler',color:'#fff',volume:.8,pan:0,reverb:0,mute:false,solo:false,visible:true,notes:[{id:9,pitch:60,start:0,dur:20*BAR,vel:1}]};
+  const vmemo={kind:'vocal',notes:[],bpm:92,key:9,scale:'minor',name:'Rap',vocal};
+  const vplans=planVersions(vmemo,3,2,5);
+  assert(vplans.every(p=>p.bpm===92),'vocal keeps tempo');
+  const vs=makeVersion(vmemo,vplans[0],{seconds:180,palette});
+  const vt=vs.tracks.find(t=>t.id==='voc');
+  const verse=vs.sections.find(s=>s.name.startsWith('Verse'));
+  assert(vt.notes.length===1&&vt.notes[0].start===verse.tick,'vocal on first verse');
+  assert(vs.tempoChanges.length===0,'no tempo change under a vocal');
+  const dbl=vs.tracks.filter(t=>/double/.test(t.name));
+  assert(dbl.length===2&&dbl[0].pan<0&&dbl[1].pan>0&&dbl.every(t=>t.notes[0].start>vt.notes[0].start&&t.volume<vt.volume),'doubles L/R, later, quieter');
+  assert(vt.hpf===100&&vt.fx.comp>0,'vocal chain');
+  const vMel=vs.tracks.find(t=>t.name==='Melody'),plain=makeVersion({...vmemo,vocal:undefined},vplans[0],{seconds:180,palette});
+  const under=vMel.notes.filter(n=>n.start>=vt.notes[0].start&&n.start<vt.notes[0].start+vt.notes[0].dur);
+  assert(under.length&&under.every(n=>n.vel<=.75),'melody drops under the vocal');
+  done.push('vocal chain, doubles, room for the vocal');
+  done.push('vocal from bar '+(verse.tick/BAR+1)+', styles '+vplans.map(p=>p.genre));
+
+  // Kept versions steer later runs.
+  for(let i=0;i<3;i++) rememberKept({genre:'reggaeton',bpm:94,switches:['feel'],seed:1,kit:'k2'});
+  const prefs=loadPreferences();
+  assert(prefs.genres.reggaeton===3&&prefs.kits.k2===3,'remembered');
+  const again=planVersions(memo,5,2,11,prefs,['k1','k2']);
+  assert(again[0].genre==='reggaeton','kept style first: '+again.map(p=>p.genre));
+  assert(again[0].kit==='k2','kept kit first');
+  assert(again[0].switches.includes('feel'),'kept switch kind first');
+  done.push('preferences steer the next run');
+  result.textContent='PASS — '+done.join(', ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(', ')+'\n'+e.stack;
+} finally {
+  if(saved===null)localStorage.removeItem('beatmaker.producer.kept');else localStorage.setItem('beatmaker.producer.kept',saved);
+}
+</script>

@@ -734,6 +734,12 @@ export interface GenerateOptions {
   bars?: number;
   palette: string[];
   parts?: { drums: boolean; bass: boolean; chords: boolean; melody: boolean; extra: boolean };
+  /** Scale degree of the chord in each bar (repeats when shorter than the song). Default: one of the genre's progressions. */
+  progression?: number[];
+  /** Use these notes as the melody instead of writing one. */
+  melody?: Note[];
+  /** Long beats start with a 4-bar intro unless this is false (a loop to arrange). */
+  intro?: boolean;
 }
 
 function makeTrack(name: string, kind: 'drums' | 'synth', instrument: string, color: string, notes: Note[], extra: Partial<Track> = {}): Track {
@@ -764,11 +770,11 @@ export function generateSong(opts: GenerateOptions): Song {
   const bars = opts.bars ?? 8;
   const swing = Math.round(range(rng, g.swing[0], g.swing[1]) * 100) / 100;
   const parts = opts.parts ?? { drums: true, bass: true, chords: true, melody: true, extra: true };
-  const prog = pick(rng, g.progressions);
+  const prog = opts.progression?.length ? opts.progression : pick(rng, g.progressions);
   const chords = makeChords(rng, g, prog, key, scale);
 
   // Arrangement: long beats get an intro.
-  const introBars = bars >= 16 ? 4 : 0;
+  const introBars = bars >= 16 && opts.intro !== false ? 4 : 0;
   const energy = (bar: number): BarCtx['energy'] => (bar < introBars ? 'intro' : 'full');
 
   const kickA = pick(rng, g.kickPattern);
@@ -817,7 +823,7 @@ export function generateSong(opts: GenerateOptions): Song {
   }
   if (parts.melody) {
     const inst = pick(rng, g.melody.inst);
-    const notes = melodyPart(rng, g.melody.style, chords, bars, (b) => b >= Math.min(introBars, 2), key, scale, g.melody.octave, g.melody.pentatonic);
+    const notes = opts.melody ? opts.melody.map((n) => ({ ...n, id: newNoteId() })) : melodyPart(rng, g.melody.style, chords, bars, (b) => b >= Math.min(introBars, 2), key, scale, g.melody.octave, g.melody.pentatonic);
     tracks.push(makeTrack('Melody', 'synth', inst, palette[ci++ % palette.length], notes, { volume: 0.72, reverb: 0.28, pan: 0.1 }));
   }
   if (parts.extra && g.extra) {

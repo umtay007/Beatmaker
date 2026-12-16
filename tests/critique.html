@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Critique</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { critique, critiqueNotes } from '/src/audio/critique.ts';
+import { generateSong } from '/src/beats/generator.ts';
+import { planForm, buildForm } from '/src/beats/form.ts';
+import { BAR, STEP } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result'), done=[];
+const has=(fs,re)=>fs.some(f=>re.test(f.text));
+try {
+  const loop=generateSong({genre:'trap',seed:7,bpm:140,bars:8,palette:['#f00','#0f0','#00f','#ff0','#0ff']});
+  let f=critiqueNotes(loop);
+  assert(has(f,/No sections/)&&has(f,/short/),'loop: no sections, short');
+  done.push('loop flagged');
+
+  const gap=structuredClone(loop);
+  for(const t of gap.tracks) t.notes=t.notes.filter(n=>n.start<2*BAR||n.start>=5*BAR);
+  gap.tracks.forEach(t=>t.notes.forEach(n=>{if(n.start<2*BAR&&n.start+n.dur>2*BAR)n.dur=2*BAR-n.start}));
+  assert(has(critiqueNotes(gap),/Bars 3–4 are silent/),'silent bars: '+critiqueNotes(gap).map(x=>x.text));
+  done.push('silent bars');
+
+  const loose=structuredClone(loop);
+  const b=loose.tracks.find(t=>t.name==='808');
+  b.notes=b.notes.map(n=>({...n,start:n.start+2*STEP}));
+  f=critiqueNotes(loose);
+  assert(f.some(x=>/land with a kick/.test(x.text)&&x.fix==='new 808'),'loose 808: '+f.map(x=>x.text));
+  assert(has(critiqueNotes(loop),/locks with the kick/),'generated 808 locks');
+  done.push('808 vs kick');
+
+  const low=structuredClone(loop);
+  low.tracks.find(t=>t.name==='Melody').notes.forEach(n=>n.pitch-=24);
+  assert(has(critiqueNotes(low),/inside the chords/),'register clash');
+  done.push('register clash');
+
+  for(const t of loop.tracks){ if(t.kind!=='drums') t.instrument={Chords:'pad',Melody:'bell','808':'bass808'}[t.name]??'pad'; }
+  const song=buildForm(loop,planForm(loop,{seconds:120,switches:['drums']}),2);
+  const t0=performance.now();
+  f=await critique(song);
+  assert(has(f,/hooks lift/),'hooks should lift: '+f.map(x=>x.text));
+  done.push('render: '+f.map(x=>x.level+': '+x.text).join(' / ')+' ('+((performance.now()-t0)/1000).toFixed(1)+' s)');
+  result.textContent='PASS — '+done.join(' | ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(' | ')+'\n'+e.stack;
+}
+</script>

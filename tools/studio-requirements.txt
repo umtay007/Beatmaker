@@ -1,0 +1,6 @@
+pedalboard==0.9.26
+numpy
+yt-dlp
+rapidocr-onnxruntime==1.4.4
+zstandard
+cbor2

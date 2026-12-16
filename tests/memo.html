@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Voice memo</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { analyzeMemo, memoNotes } from '/src/audio/memo.ts';
+import { PPQ } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result');
+const sr=44100, done=[];
+const hz=m=>440*2**((m-69)/12);
+let seed=1; const rnd=()=>((seed=(seed*16807)%2147483647)/2147483647);
+
+// A hummed melody at 120 BPM: one note per beat with vibrato, breath noise and a short gap.
+function hum(pitches,bpm,lead){
+  const beat=60/bpm, len=Math.ceil((lead+pitches.length*beat+.5)*sr);
+  const b=new AudioBuffer({sampleRate:sr,length:len}), x=b.getChannelData(0);
+  pitches.forEach((p,k)=>{
+    if(p==null)return;
+    const t0=lead+k*beat, n=Math.floor(beat*.85*sr);
+    let ph=0;
+    for(let i=0;i<n;i++){
+      const t=i/sr, f=hz(p)*2**(.25*Math.sin(2*Math.PI*5.5*t)/12);
+      ph+=2*Math.PI*f/sr;
+      const env=Math.min(1,t/.03)*Math.min(1,(n-i)/sr/.05);
+      x[Math.floor(t0*sr)+i]+=env*(.3*Math.sin(ph)+.12*Math.sin(2*ph)+.05*Math.sin(3*ph))+.004*(rnd()-.5);
+    }
+  });
+  return b;
+}
+// A rap: noisy syllables with fast pitch glides, no steady notes.
+function rap(sec){
+  const b=new AudioBuffer({sampleRate:sr,length:sec*sr}), x=b.getChannelData(0);
+  let ph=0;
+  for(let i=0;i<x.length;i++){
+    const t=i/sr, syl=(t*6.5)%1, env=syl<.6?Math.sin(Math.PI*syl/.6):0;
+    const f=140+90*Math.sin(2*Math.PI*1.7*t)+60*syl;
+    ph+=2*Math.PI*f/sr;
+    x[i]=env*(.08*Math.sin(ph)*(syl<.25?1:.2)+.18*(rnd()-.5));
+  }
+  return b;
+}
+try {
+  const melody=[60,62,64,67,69,67,64,62,60,null,64,67,72,71,69,67];
+  const a=analyzeMemo(hum(melody,120,.4));
+  assert(a.kind==='melody','hum read as '+a.kind+' ('+a.steadiness.toFixed(2)+')');
+  const pitched=melody.filter(p=>p!=null);
+  assert(a.notes.length>=pitched.length-1&&a.notes.length<=pitched.length+2,'notes '+a.notes.map(n=>n.pitch));
+  const hits=pitched.filter(p=>a.notes.some(n=>n.pitch===p)).length;
+  assert(hits===new Set(pitched).size||hits>=pitched.length-1,'pitches '+a.notes.map(n=>n.pitch));
+  assert(a.key===0&&a.scale==='major'||a.key===9&&a.scale==='minor'||a.key===7,'key '+a.key+' '+a.scale);
+  assert(Math.abs(a.bpm-120)<=1,'tempo '+a.bpm);
+  assert(Math.abs(a.firstBeat-.4)<.05,'first beat '+a.firstBeat);
+  done.push('hum: '+a.notes.length+' notes, steadiness '+a.steadiness.toFixed(2)+', key '+a.key+' '+a.scale+', '+a.bpm+' BPM');
+
+  const fast=analyzeMemo(hum(melody,140,.2));
+  assert(Math.abs(fast.bpm-140)<=1,'140 BPM hum read as '+fast.bpm);
+  const grid=memoNotes(a.notes,120,.4);
+  assert(grid.every(n=>n.start%PPQ===0),'notes on beats: '+grid.map(n=>n.start/PPQ));
+  assert(grid[0].start===0&&grid[grid.length-1].start===15*PPQ,'first/last beat '+grid[0].start/PPQ+' '+grid[grid.length-1].start/PPQ);
+  assert(grid.every((n,i)=>!i||grid[i-1].start+grid[i-1].dur<=n.start),'monophonic');
+  done.push('quantized to beats');
+
+  // A pickup note half a beat early moves everything a bar later.
+  const pick=memoNotes([{pitch:60,start:.15,dur:.2,vel:1},{pitch:62,start:.4,dur:.4,vel:1}],120,.4);
+  assert(pick[1].start===4*PPQ&&pick[0].start===3*PPQ+PPQ/2,'pickup '+pick.map(n=>n.start));
+  done.push('pickup');
+
+  const r=analyzeMemo(rap(8));
+  assert(r.kind==='vocal','rap read as '+r.kind+' ('+r.steadiness.toFixed(2)+')');
+  done.push('rap: vocal ('+r.steadiness.toFixed(2)+')');
+
+  const t0=performance.now(); analyzeMemo(hum(melody.concat(melody,melody,melody),120,0)); const ms=performance.now()-t0;
+  done.push('32 s memo in '+ms.toFixed(0)+' ms');
+  result.textContent='PASS — '+done.join(', ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(', ')+'\n'+e.stack;
+}
+</script>

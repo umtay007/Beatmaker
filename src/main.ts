@@ -12,6 +12,7 @@ import { Editor } from './ui/editor';
 import { EditorBar } from './ui/editorbar';
 import { Inspector } from './ui/inspector';
 import { installKeyboard } from './ui/keyboard';
+import { SongOverview } from './ui/overview';
 import { droppedFiles, isAudioFile } from './ui/packs';
 import { TopBar } from './ui/topbar';
 import { TracksPanel } from './ui/tracks';
@@ -34,11 +35,12 @@ void restoreUserKits().then(() => store.emit('song'));
 
 const app = document.getElementById('app')!;
 const stage = h('section', { class: 'stage', 'aria-label': 'Video preview' });
-const workspace = h('main', { class: 'workspace' }, stage);
 const resizer = h('div', { class: 'resizer', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Resize editor', tabindex: 0 });
 const player = new VisualPlayer(store, engine, stage);
 const actions = new Actions(store, engine, player);
 const editor = new Editor(store, engine);
+const overview = new SongOverview(store, engine, editor);
+const workspace = h('main', { class: 'workspace' }, h('div', { class: 'preview-column' }, stage, overview.el));
 const editorBar = new EditorBar(store, engine, editor, actions);
 const tracks = new TracksPanel(store, engine);
 const inspector = new Inspector(store, engine, actions);
@@ -230,6 +232,7 @@ function frame(): void {
   try {
     player.render();
     editor.frame();
+    overview.frame();
     topbar.frame();
   } catch (e) {
     if (frameErrors++ < 5) console.error(e);

@@ -6,6 +6,7 @@ import { noteName } from '../core/theory';
 import { BEATS_PER_BAR, DEFAULT_SAMPLER, newNoteId, newTrackId, PPQ, STEP, type Note, type SamplerSettings, type Track } from '../core/types';
 import { rangeField, segField, selectField, toggleField, type Bound } from './controls';
 import { h, icon, modal, pickFile, toast } from './dom';
+import { sampleRoot, trimSample } from '../audio/sampletools';
 
 const ACCEPT = 'audio/*,.wav,.aif,.aiff,.mp3,.ogg,.flac,.m4a';
 
@@ -29,7 +30,7 @@ async function importSound(store: Store, engine: AudioEngine, file: File): Promi
   const onGrid = Math.abs(Math.log2((dur * bpm) / 60 / beats)) < 0.1;
   const named = file.name.toLowerCase();
   const mode = /loop|break/.test(named) || (dur >= 1.5 && onGrid && beats >= 2) ? 'loop' : dur >= 1.5 || /chop|phrase|vocal|vox/.test(named) ? 'slice' : 'pitch';
-  return { ...DEFAULT_SAMPLER, file: id, name: file.name, mode, beats, points: detectSlices(buf, 0, buf.duration, 16) };
+  return { ...DEFAULT_SAMPLER, file: id, name: file.name, mode, beats, root:mode==='pitch'?sampleRoot(buf,0,1)??60:60, points: detectSlices(buf, 0, buf.duration, 16) };
 }
 
 /** Notes that play the whole song with the loop, back to back. */
@@ -113,6 +114,8 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
   const nameEl = h('b', { class: 'sampler-name' });
   const info = h('p', { class: 'section-note' });
   const fields: Bound[] = [];
+  let selected=0;
+  const pads=h('div',{class:'sample-pads'});
   const add = <T extends Bound>(b: T) => (fields.push(b), b);
 
   const audition = (i?: number) => {
@@ -123,10 +126,11 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
     const region = (x.end - x.start) * buf.duration;
     if (x.mode === 'slice') {
       const b = sliceBounds(x, buf);
-      const k = i ?? 0;
-      engine.preview(t, SLICE_BASE + k, 0.9, b[k + 1] - b[k]);
+      const k = i ?? selected;
+      const rate=2**(((x.transpose??0)+(x.pads?.[k]?.tune??0))/12);
+      engine.preview(t, SLICE_BASE + k, 0.9, (b[k + 1] - b[k])/rate);
     } else if (x.mode === 'loop') engine.preview(t, 60, 0.9, (x.beats * 60) / store.song.bpm);
-    else engine.preview(t, x.root, 0.9, region);
+    else engine.preview(t, x.root, 0.9, region/2**((x.transpose??0)/12));
   };
 
   const mode = add(segField('Plays', { options: [['pitch', 'Pitched'], ['slice', 'Chopped'], ['loop', 'Loop']], get: () => s()?.mode ?? 'pitch', set: (v) => store.update(() => set((x) => (x.mode = v as SamplerSettings['mode']))) }));
@@ -189,8 +193,27 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
   const release = add(rangeField('Release', { min: 0.005, max: 2, step: 0.005, get: () => s()?.release ?? 0.05, set: (v) => (set((x) => (x.release = v)), store.touch()), format: (v) => `${Math.round(v * 1000)} ms`, ...gesture }));
   const rev = add(toggleField('Reverse', { get: () => !!s()?.reverse, set: (v) => store.update(() => set((x) => (x.reverse = v))) }));
 
-  const pitchOnly = h('div', null, root.el);
-  const sliceOnly = h('div', null, chops.el, h('div', { class: 'btn-row' }, writeChops));
+  const utility=(fn:(x:SamplerSettings,buf:AudioBuffer)=>void)=>{
+    const x=s(),buf=x&&samplerBuffer(x.file);
+    if(x&&buf)store.update(()=>fn(x,buf));
+  };
+  const pitchOnly = h('div', null, root.el,h('button',{class:'btn',onclick:()=>utility((x,b)=>{
+    const p=sampleRoot(b,x.start,x.end);
+    if(p)x.root=p;else toast('No stable pitch found. Set the root manually.');
+  })},'Detect root'));
+  const transpose=add(rangeField('Transpose',{min:-24,max:24,step:1,get:()=>s()?.transpose??0,set:v=>{set(x=>x.transpose=v);store.touch()},format:v=>v+' st',...gesture}));
+  const pad=()=>s()?.pads?.[selected];
+  const patch=(p:Partial<NonNullable<SamplerSettings['pads']>[number]>)=>set(x=>{
+    const a=x.pads??=[];
+    while(a.length<=selected)a.push({tune:0,gain:0,reverse:false});
+    Object.assign(a[selected],p);
+  });
+  const tuning=add(rangeField('Pad pitch',{min:-24,max:24,step:1,get:()=>pad()?.tune??0,set:v=>{patch({tune:v});store.touch()},format:v=>v+' st',...gesture}));
+  const level=add(rangeField('Pad level',{min:-24,max:12,step:.5,get:()=>pad()?.gain??0,set:v=>{patch({gain:v});store.touch()},format:v=>v+' dB',...gesture}));
+  const flip=add(toggleField('Flip pad',{get:()=>!!pad()?.reverse,set:v=>store.update(()=>patch({reverse:v}))}));
+  const sliceOnly = h('div', null, chops.el,pads,h('div',{class:'sampler-grid'},tuning.el,level.el,flip.el),
+    h('p',{class:'section-note'},'Select a pad to play and edit it. Shift-click the waveform to split a chop. Alt-click to merge it with the previous one.'),
+    h('div', { class: 'btn-row' }, writeChops));
   const loopOnly = h('div', null, h('div', { class: 'btn-row' }, fillLoop));
 
   const draw = () => {
@@ -220,7 +243,7 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
       const b = Math.min(buf.length, Math.floor((px + 1) * per));
       for (let i = a; i < b; i += Math.max(1, Math.floor((b - a) / 64))) {
         let v = 0;
-        for (const ch of chans) v += ch[x.reverse ? buf.length - 1 - i : i];
+        for (const ch of chans) v += ch[i];
         v /= chans.length;
         if (v < lo) lo = v;
         if (v > hi) hi = v;
@@ -236,6 +259,8 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
     g.font = '10px system-ui';
     if (x.mode === 'slice') {
       const bounds = sliceBounds(x, buf);
+      g.fillStyle='rgba(255,79,163,.18)';
+      g.fillRect(bounds[selected]*w/buf.duration,0,(bounds[selected+1]-bounds[selected])*w/buf.duration,120);
       bounds.slice(0, -1).forEach((sec, i) => {
         const px = (sec / buf.duration) * w;
         g.fillStyle = '#ff4fa3';
@@ -257,7 +282,24 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
     const sec = ((e.clientX - r.left) / r.width) * buf.duration;
     const b = sliceBounds(x, buf);
     const i = b.findIndex((v, k) => k < b.length - 1 && sec >= v && sec < b[k + 1]);
-    if (i >= 0) audition(i);
+    if(i<0)return;
+    const split=e.shiftKey && b.length<=MAX_SLICES && sec-b[i]>.008 && b[i+1]-sec>.008;
+    if(split || e.altKey && i>0){
+      store.update(()=>{
+        x.points=b.slice(0,-1);
+        const at=split?i+1:i;
+        if(split){
+          x.points.splice(at,0,sec);
+          if(x.pads && i<x.pads.length)x.pads.splice(at,0,{...x.pads[i]});
+        }else{
+          x.points.splice(at,1);
+          x.pads?.splice(at,1);
+        }
+        for(const note of cur()!.notes)if(note.pitch>=SLICE_BASE+at && note.pitch<SLICE_BASE+MAX_SLICES)note.pitch+=split?1:-1;
+        selected=split?at:i-1;
+      });
+    }else selected=i;
+    refresh();audition(selected);
   });
 
   const refresh = () => {
@@ -265,6 +307,15 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
     const buf = x && samplerBuffer(x.file);
     if (!cur()) return m.close();
     nameEl.textContent = x?.name ?? 'No sound';
+    if(x && buf && x.mode==='slice'){
+      const count=sliceBounds(x,buf).length-1;
+      selected=Math.min(selected,count-1);
+      if(pads.children.length!==count)pads.replaceChildren(...Array.from({length:count},(_,i)=>h('button',{class:'btn',onclick:()=>{
+        selected=i;refresh();audition(i);
+      }},noteName(SLICE_BASE+i))));
+      Array.from(pads.children).forEach((p,i)=>p.setAttribute('aria-pressed',String(selected===i)));
+    }
+    transpose.el.style.display=x?.mode==='loop'?'none':'';
     for (const f of fields) f.refresh();
     pitchOnly.style.display = x?.mode === 'pitch' ? '' : 'none';
     sliceOnly.style.display = x?.mode === 'slice' ? '' : 'none';
@@ -289,6 +340,10 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
       'div',
       { class: 'sampler-head' },
       nameEl,
+      h('button',{class:'btn btn-ghost',onclick:()=>utility((x,b)=>{
+        const bounds=trimSample(b);
+        if(bounds)Object.assign(x,bounds);
+      })},'Trim & level'),
       h('button', { class: 'btn btn-ghost', onclick: () => audition() }, icon('play', 14), 'Play'),
       h('button', { class: 'btn btn-ghost', onclick: async () => {
         if (await replaceSamplerSound(store, engine, trackId)) refresh();
@@ -301,7 +356,7 @@ export function showSamplerEditor(store: Store, engine: AudioEngine, trackId: st
     beats.el,
     sliceOnly,
     loopOnly,
-    h('div', { class: 'sampler-grid' }, start.el, end.el, gain.el, attack.el, release.el, rev.el),
+    h('div', { class: 'sampler-grid' }, start.el, end.el, gain.el, transpose.el, attack.el, release.el, rev.el),
   );
   const off = store.on('song', refresh);
   const m = modal(`Sampler · ${cur()?.name ?? ''}`, body, { wide: true, onClose: () => void off() });

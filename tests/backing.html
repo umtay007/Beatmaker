@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Melody backing</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { fitProgression, backMelody, coreBars, placeMelody } from '/src/beats/backing.ts';
+import { generateSong } from '/src/beats/generator.ts';
+import { BAR, PPQ } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result'), done=[];
+const mel=(bars)=>bars.flatMap((ps,b)=>ps.map((p,i)=>({id:b*10+i,pitch:p,start:b*BAR+i*PPQ,dur:PPQ,vel:.8})));
+try {
+  // I – IV – V – vi in C major, spelled out by the melody.
+  const m=mel([[60,64,67,64],[65,69,72,69],[67,71,74,71],[69,72,76,72]]);
+  const prog=fitProgression(m,0,'major',4,'house');
+  assert(prog.join()==='0,3,4,5','progression '+prog);
+  // Same in A minor: i – VI – VII – v... (A C E / F A C / G B D / E G B)
+  const am=fitProgression(mel([[57,60,64,60],[65,69,72,69],[67,71,74,71],[64,67,71,67]]),9,'minor',4,'trap');
+  assert(am.join()==='0,5,6,4','minor progression '+am);
+  done.push('progressions '+prog+' / '+am);
+
+  assert(coreBars(mel([[60],[60],[60],[60],[60],[60],[60],[60],[60]]))===12,'core bars');
+  assert(placeMelody(m,'trap',0).every((n,i)=>(n.pitch-m[i].pitch)%12===0),'octave moves only');
+  done.push('core length, octave placement');
+
+  const song=backMelody(m,{genre:'trap',key:0,scale:'major',bpm:140,palette:['#f00','#0f0','#00f','#ff0','#0ff']});
+  const melody=song.tracks.find(t=>t.name==='Melody');
+  assert(melody&&melody.notes.length===m.length,'melody kept');
+  assert(melody.notes.every((n,i)=>n.start===m[i].start&&(n.pitch-m[i].pitch)%12===0),'melody timing and notes');
+  const chords=song.tracks.find(t=>t.name==='Chords');
+  const pcs=bar=>new Set(chords.notes.filter(n=>n.start>=bar*BAR&&n.start<(bar+1)*BAR).map(n=>n.pitch%12));
+  assert([5,9,0].every(p=>pcs(1).has(p)),'bar 2 is F major: '+[...pcs(1)]);
+  assert(song.tracks.some(t=>t.kind==='drums'&&t.notes.some(n=>n.start<BAR)),'drums from bar 1 (no intro gap)');
+  assert(song.bars===4&&song.bpm===140&&song.key===0,'song shape');
+  done.push('backing: '+song.tracks.map(t=>t.name).join(', '));
+
+  // The generator's default output is unchanged by the new options.
+  const a=generateSong({genre:'trap',seed:3,bars:8,palette:['#f00']}), b=generateSong({genre:'trap',seed:3,bars:8,palette:['#f00']});
+  assert(JSON.stringify(a.tracks.map(t=>t.notes.map(n=>[n.pitch,n.start])))===JSON.stringify(b.tracks.map(t=>t.notes.map(n=>[n.pitch,n.start]))),'generator deterministic');
+  const long=generateSong({genre:'trap',seed:3,bars:16,palette:['#f00']});
+  assert(!long.tracks.some(t=>t.kind==='drums'&&t.notes.some(n=>n.pitch===36&&n.start<4*BAR)),'16-bar beats still get an intro');
+  done.push('generator defaults');
+  result.textContent='PASS — '+done.join(', ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(', ')+'\n'+e.stack;
+}
+</script>

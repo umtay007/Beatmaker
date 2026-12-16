@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Ask the producer</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { generateSong } from '/src/beats/generator.ts';
+import { planForm, buildForm, roleOf } from '/src/beats/form.ts';
+import { applyCommand, mixOffsets, diatonic } from '/src/beats/commands.ts';
+import { BAR, STEP } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result'), done=[];
+const saved=localStorage.getItem('beatmaker.mix.offsets');
+try {
+  localStorage.removeItem('beatmaker.mix.offsets');
+  const core=generateSong({genre:'trap',seed:7,bpm:140,bars:8,palette:['#f00','#0f0','#00f','#ff0','#0ff']});
+  const song=buildForm(core,planForm(core,{switches:['drums']}),3);
+  const before=JSON.stringify(song);
+  const hooks=song.sections.map((s,i)=>[s,song.sections[i+1]?.tick??song.bars*BAR]).filter(([s])=>s.name.startsWith('Hook'));
+  const inHook=n=>hooks.some(([s,end])=>n.start>=s.tick&&n.start<end);
+  const mel=s=>s.tracks.find(t=>t.name==='Melody');
+
+  let r=applyCommand(song,'melody louder in the hook');
+  assert(JSON.stringify(song)===before,'input mutated');
+  const a=mel(song).notes, b=mel(r.song).notes;
+  assert(b.some((n,i)=>inHook(n)&&n.vel>a[i].vel)&&b.every((n,i)=>inHook(n)||n.vel===a[i].vel),'only hook velocities rise');
+  done.push(r.done[0]);
+
+  r=applyCommand(song,'808 louder');
+  const v0=song.tracks.find(t=>t.name==='808').volume, v1=r.song.tracks.find(t=>t.name==='808').volume;
+  assert(Math.abs(20*Math.log10(v1/v0)-3)<0.3,'808 +3 dB');
+  assert(mixOffsets().bass===1,'learned bass +1 dB: '+JSON.stringify(mixOffsets()));
+  done.push(r.done[0]+' (learned '+mixOffsets().bass+' dB)');
+
+  r=applyCommand(song,'new 808');
+  const bars=t=>new Set(t.notes.map(n=>Math.floor(n.start/BAR)));
+  const old808=song.tracks.find(t=>t.name==='808'), new808=r.song.tracks.find(t=>t.name==='808');
+  assert([...bars(new808)].every(x=>bars(old808).has(x)),'new 808 only where it played');
+  assert(JSON.stringify(old808.notes.map(n=>[n.pitch,n.start]))!==JSON.stringify(new808.notes.map(n=>[n.pitch,n.start])),'808 changed');
+  done.push(r.done[0]);
+
+  r=applyCommand(song,'more hi-hat rolls');
+  const fine=s=>s.tracks.filter(t=>t.kind==='drums').flatMap(t=>t.notes).filter(n=>n.pitch===42&&n.start%STEP!==0).length;
+  assert(fine(r.song)>fine(song),'rolls added');
+  const r2=applyCommand(r.song,'no rolls');
+  assert(fine(r2.song)===0,'rolls removed');
+  done.push(r.done[0],r2.done[0]);
+
+  r=applyCommand(song,'transpose up 2, 150 bpm and swing 20%');
+  assert(r.done.length===3,'three edits: '+r.done);
+  assert(r.song.key===(song.key+2)%12&&r.song.bpm===150&&Math.abs(r.song.swing-.2)<1e-9,'key/tempo/swing');
+  assert(r.song.tracks.find(t=>t.kind==='drums').notes[0].pitch===song.tracks.find(t=>t.kind==='drums').notes[0].pitch,'drums not transposed');
+  done.push(r.done.join(' '));
+
+  r=applyCommand(song,'mute the chords in the intro');
+  const intro=song.sections[0], introEnd=song.sections[1].tick;
+  const ch=r.song.tracks.filter(t=>roleOf(t)==='chords');
+  assert(ch.every(t=>!t.notes.some(n=>n.start<introEnd))&&ch.some(t=>t.notes.some(n=>n.start>=introEnd)),'chords gone from the intro only');
+  done.push(r.done[0]);
+
+  r=applyCommand(song,'kick quieter');
+  const kick=s=>s.tracks.find(t=>t.kind==='drums').notes.filter(n=>n.pitch===36).map(n=>n.vel);
+  assert(kick(r.song).every((v,i)=>v<kick(song)[i]+1e-9)&&kick(r.song).some((v,i)=>v<kick(song)[i]),'kick velocities down');
+  done.push(r.done[0]);
+
+  const cmaj={key:0,scale:'major'}, amin={key:9,scale:'minor'};
+  assert([60,62,64,65,67,69,71].map(p=>diatonic(p,2,cmaj)).join()==='64,65,67,69,71,72,74','thirds in C major');
+  assert(diatonic(69,2,amin)===72&&diatonic(76,2,amin)===79&&diatonic(72,-2,amin)===69,'thirds in A minor');
+  r=applyCommand(song,'add a harmony in the hook');
+  const harm=r.song.tracks.find(t=>/harmony/.test(t.name));
+  assert(harm&&harm.notes.length&&harm.notes.every(n=>inHook(n)),'harmony track in the hooks');
+  done.push(r.done[0]);
+  r=applyCommand(song,'thin the verses');
+  assert(r.done.length===1,'thin verses: '+r.notUnderstood);
+  done.push(r.done[0]);
+  r=applyCommand(song,'more reverb on the melody');
+  assert(mel(r.song).volume===mel(song).volume&&mel(r.song).reverb>mel(song).reverb,'reverb, not volume');
+  r=applyCommand(song,'make it sound like a spaceship');
+  assert(!r.done.length&&r.notUnderstood.length===1,'unknown request reported');
+  r=applyCommand(song,'mix it');
+  assert(r.async==='mix','mix request');
+  done.push('unknown requests reported, mix request');
+  result.textContent='PASS — '+done.join(' | ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(' | ')+'\n'+e.stack;
+} finally {
+  if(saved===null)localStorage.removeItem('beatmaker.mix.offsets');else localStorage.setItem('beatmaker.mix.offsets',saved);
+}
+</script>

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Reference audio regression check</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { normalizeSong, Store } from '/src/core/store.ts';
+import { AudioEngine } from '/src/audio/engine.ts';
+import { renderSong, encodeWav } from '/src/audio/render.ts';
+import { mixStems } from '/src/ui/autoremake.ts';
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+try {
+  const backing = new AudioBuffer({length: 4410, sampleRate: 44100, numberOfChannels: 1});
+  backing.getChannelData(0).fill(0.25);
+  const song = normalizeSong({tracks: [], referenceOnly: true, synthsWithAudio: true});
+  assert(normalizeSong(JSON.parse(JSON.stringify(song))).referenceOnly, 'Project lost reference-only setting');
+  const opts = {from: 0, to: 0.1, tail: 0, backing, dynamics: false};
+  const silent = await renderSong(song, opts);
+  assert(silent.getChannelData(0).every(x => x === 0), 'Reference leaked into instrumental export');
+  const audible = await renderSong({...song, referenceOnly: false}, opts);
+  assert(audible.getChannelData(0).some(x => x > 0.1), 'Ordinary backing exports stopped working');
+  const store = new Store();
+  store.song = song;
+  const engine = new AudioEngine(store);
+  engine.backingBuffer = backing;
+  let referenceGain;
+  engine.graph = {ctx: {currentTime: 0}, synthBus: {gain: {}}, mixGate: {gain: {setTargetAtTime() {}}}, refGate: {gain: {setTargetAtTime(v) {referenceGain = v;}}}};
+  for (const [mode, expected] of [['off', 0], ['original', 1], ['remake', 0]]) {
+    engine.setAb(mode);
+    assert(referenceGain === expected, `Incorrect reference routing for ${mode}`);
+  }
+  const mixed = mixStems([backing, backing, backing]);
+  assert(mixed.length === backing.length && mixed.getChannelData(0).every(x => x === 0.75), 'Instrumental stem sum changed timing or gain');
+  mixed.getChannelData(0).set([2, 1, -2]);
+  const wav = new DataView(await encodeWav(mixed, true).arrayBuffer());
+  assert(wav.getInt16(44, true) === 32767 && wav.getInt16(46, true) === 16383 && wav.getInt16(48, true) === -32768, 'WAV peak protection clipped instead of scaling');
+  document.querySelector('#result').textContent = 'PASS: export isolation, ordinary backing, A/B routing, project round-trip, stem sum';
+} catch (e) {
+  document.querySelector('#result').textContent = 'FAIL: ' + e.message;
+  throw e;
+}
+</script></html>

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Song form</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { generateSong } from '/src/beats/generator.ts';
+import { planForm, buildForm, roleOf, halfTime, followKick } from '/src/beats/form.ts';
+import { Timeline } from '/src/core/timing.ts';
+import { BAR, STEP } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result');
+const palette=['#f55','#5f5','#55f','#ff5','#5ff','#f5f'];
+const done=[];
+try {
+  const core=generateSong({genre:'trap',seed:7,bpm:150,bars:8,palette});
+  const before=JSON.stringify(core);
+  const plan=planForm(core,{seconds:180,switches:['drums','beat']});
+  const song=buildForm(core,plan,42);
+
+  // 1. Length
+  assert(Math.abs(song.bars-112)<=4,'bars '+song.bars);
+  const sec=new Timeline(song).tickToSec(song.bars*BAR);
+  assert(sec>=170&&sec<=190,'seconds '+sec);
+  done.push('length '+song.bars+' bars, '+sec.toFixed(0)+' s');
+
+  // 2. Determinism
+  assert(JSON.stringify(buildForm(core,plan,42).tracks.map(t=>t.notes.map(n=>[n.pitch,n.start])))===JSON.stringify(song.tracks.map(t=>t.notes.map(n=>[n.pitch,n.start]))),'same seed differs');
+  const other=buildForm(core,plan,43);
+  const drumSig=s=>JSON.stringify(s.tracks.filter(t=>t.kind==='drums').map(t=>t.notes.map(n=>[n.pitch,n.start])));
+  assert(drumSig(other)!==drumSig(song),'different seed gave identical drums');
+  done.push('deterministic');
+
+  // 3. Core untouched
+  assert(JSON.stringify(core)===before,'core mutated');
+  done.push('core untouched');
+
+  // 4. Sections
+  assert(song.sections.length===plan.length,'section count');
+  assert(song.sections.every((s,i)=>s.tick%BAR===0&&(i===0||s.tick>song.sections[i-1].tick)),'section order');
+  assert(song.sections[0].tick===0,'first section at 0');
+  done.push(song.sections.length+' sections');
+
+  // 5. Energy
+  const secRange=name=>{const i=song.sections.findIndex(s=>s.name.startsWith(name));return [song.sections[i].tick,(song.sections[i+1]?.tick??song.bars*BAR)]};
+  const [b0,b1]=secRange('Bridge');
+  const inR=(n,a,b)=>n.start>=a&&n.start<b;
+  assert(!song.tracks.some(t=>roleOf(t)==='drums'&&t.notes.some(n=>n.pitch===36&&inR(n,b0,b1))),'kick in bridge');
+  assert(!song.tracks.some(t=>roleOf(t)==='bass'&&t.notes.some(n=>inR(n,b0,b1))),'bass in bridge');
+  const [i0,i1]=secRange('Intro');
+  for(const t of song.tracks) if(['drums','bass'].includes(roleOf(t))) assert(!t.notes.some(n=>inR(n,i0,i1-BAR/4)),'drums/bass in intro: '+t.name);
+  done.push('energy');
+
+  // 6. Switches
+  const sw=song.sections.filter(s=>s.name.includes('switch'));
+  assert(sw.length===2,'two switches');
+  const verses=song.sections.filter(s=>s.name.startsWith('Verse')),hooksAll=song.sections.filter(s=>s.name.startsWith('Hook'));
+  assert(sw[0]===verses[1]&&sw[1]===hooksAll[hooksAll.length-1],'switches on 2nd verse and last hook: '+sw.map(s=>s.tick/BAR));
+  const drumSwitch=song.tracks.find(t=>t.kind==='drums'&&t.name.includes('switch 1'));
+  assert(drumSwitch&&drumSwitch.notes.length&&drumSwitch.notes.every(n=>n.start>=sw[0].tick-BAR/4),'new drums only after switch 1');
+  const oldDrums=song.tracks.find(t=>t.kind==='drums'&&!t.name.includes('switch'));
+  assert(!oldDrums.notes.some(n=>n.start>=sw[0].tick),'old drums play after switch');
+  const melody=t=>t.name==='Melody';
+  const mCore=core.tracks.find(melody).notes.length;
+  assert(song.tracks.find(melody).notes.length>mCore,'melody keeps playing');
+  const beatTracks=song.tracks.filter(t=>t.name.includes('switch 2'));
+  assert(beatTracks.length>=3,'beat switch adds a new beat ('+beatTracks.length+')');
+  done.push('switches: '+sw.map(s=>s.name).join(', '));
+
+  // Feel switch: one tempo change or half-time drums.
+  const feelPlan=planForm(core,{seconds:120,switches:['feel']});
+  const feel=buildForm(core,feelPlan,5);
+  const feelAt=feel.sections.find(s=>s.name.includes('switch')).tick;
+  const halfDrums=feel.tracks.find(t=>t.kind==='drums'&&t.name.includes('switch'));
+  assert(feel.tempoChanges.length===1&&feel.tempoChanges[0].tick===feelAt||!!halfDrums,'feel switch did nothing');
+  const ht=halfTime([{id:1,pitch:38,start:4*STEP,dur:STEP,vel:1}],2);
+  assert(ht.length===1&&ht[0].start===8*STEP,'half-time moves beat 2 to beat 3: '+JSON.stringify(ht));
+  const fk=followKick([{id:1,pitch:30,start:0,dur:BAR,vel:1}],[{id:2,pitch:36,start:0,dur:STEP,vel:1},{id:3,pitch:36,start:6*STEP,dur:STEP,vel:1}],BAR);
+  assert(fk.length===2&&fk[1].start===6*STEP&&fk[1].pitch===30,'808 follows kicks');
+  done.push('feel ('+(halfDrums?'half-time':'tempo '+feel.tempoChanges[0].bpm)+')');
+
+  // 7. Transitions
+  const hooks=song.sections.filter(s=>s.name.startsWith('Hook'));
+  for(const h of hooks){
+    if(h.tick===0)continue;
+    const crash=song.tracks.some(t=>t.kind==='drums'&&t.notes.some(n=>n.pitch===49&&n.start===h.tick));
+    assert(crash,'crash on hook at bar '+h.tick/BAR);
+    const roll=song.tracks.some(t=>t.kind==='drums'&&t.notes.filter(n=>n.pitch===38&&n.start>=h.tick-BAR/4&&n.start<h.tick).length>=4);
+    assert(roll,'fill before hook at bar '+h.tick/BAR);
+  }
+  assert(song.tracks.some(t=>t.name==='Riser'&&t.notes.length),'riser');
+  done.push('transitions into '+hooks.length+' hooks');
+
+  // 8. Vocal core: the vocal is untouched and the tempo never changes under it.
+  const vcore=structuredClone(core);
+  vcore.tracks.push({id:'v1',name:'My vocal',kind:'synth',instrument:'sampler',color:'#fff',volume:.8,pan:0,reverb:0,mute:false,solo:false,visible:true,notes:[{id:99,pitch:60,start:2*BAR,dur:40*BAR,vel:1}]});
+  for(const seed of [1,2,3,4,5,6]){
+    const v=buildForm(vcore,planForm(vcore,{switches:['feel','feel']}),seed);
+    const vt=v.tracks.find(t=>t.id==='v1');
+    assert(vt.notes.length===1&&vt.notes[0].start===2*BAR&&vt.notes[0].dur===40*BAR,'vocal moved');
+    assert(v.tempoChanges.length===0,'tempo change under the vocal');
+  }
+  done.push('vocal kept');
+
+  const t0=performance.now();
+  for(let i=0;i<5;i++) buildForm(core,plan,i);
+  const ms=(performance.now()-t0)/5;
+  assert(ms<1000,'slow: '+ms);
+  done.push(ms.toFixed(0)+' ms per build');
+  result.textContent='PASS — '+done.join(', ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(', ')+'\n'+e.stack;
+}
+</script>
