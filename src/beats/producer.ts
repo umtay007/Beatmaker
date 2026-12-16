@@ -158,7 +158,13 @@ export function explainVersion(memo: Pick<MemoInput, 'kind' | 'bpm'>, plan: Vers
     const names: string[] = [];
     for (let b = 0; b < 4; b++) {
       const at = hook.tick + b * BAR;
-      const c = detectChord(chords.notes.filter((n) => n.start <= at && n.start + n.dur > at).map((n) => n.pitch));
+      // The chord held over the downbeat, or else the first one struck in the bar (stabs, off-beat chords).
+      let held = chords.notes.filter((n) => n.start <= at && n.start + n.dur > at);
+      if (!held.length) {
+        const first = Math.min(...chords.notes.filter((n) => n.start >= at && n.start < at + BAR).map((n) => n.start));
+        held = chords.notes.filter((n) => n.start === first);
+      }
+      const c = detectChord(held.map((n) => n.pitch));
       if (c) names.push(c.name);
     }
     if (names.length) out.push(`Chords ${names.join(' – ')}: ${memo.kind === 'melody' ? 'chosen bar by bar so your melody lands on chord tones' : `a ${g.label} progression in the key of your vocal`}.`);
