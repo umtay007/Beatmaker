@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>All tests</title>
+<style>body{font:13px system-ui;background:#111;color:#ddd;padding:16px}td{padding:4px 10px;vertical-align:top}.pass{color:#4ade80}.fail{color:#f87171}iframe{display:none}</style>
+<h1>Beatmaker tests</h1>
+<p>Each page runs in turn on the dev server (npm run dev). Pages that need the local plugin host or model downloads may take longer.</p>
+<table id="t"></table>
+<pre id="summary">Running…</pre>
+<script type="module">
+const pages=['song-form','memo','backing','producer','automix','commands','critique','rpp','rhythm','harmony','chord-sustain'];
+const table=document.querySelector('#t');
+let pass=0;
+for(const p of pages){
+  const row=table.insertRow(); row.insertCell().textContent=p; const cell=row.insertCell(); cell.textContent='…';
+  const frame=document.createElement('iframe'); frame.src=p+'.html'; document.body.append(frame);
+  const t0=performance.now(); let text='';
+  while(performance.now()-t0<120000){
+    await new Promise(r=>setTimeout(r,500));
+    text=frame.contentDocument?.querySelector('#result')?.textContent??'';
+    if(/^(PASS|FAIL)/.test(text))break;
+  }
+  const ok=text.startsWith('PASS'); if(ok)pass++;
+  cell.textContent=(text||'timed out').slice(0,300); cell.className=ok?'pass':'fail';
+  frame.remove();
+}
+document.querySelector('#summary').textContent=`${pass} of ${pages.length} pages pass`;
+</script>

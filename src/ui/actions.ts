@@ -14,6 +14,7 @@ import { drumGrid, transcribePitches } from '../audio/transcribe';
 import { detectAudioKey } from '../audio/key';
 import { detectTempo } from '../audio/tempo';
 import { generateSong, GENRE_BY_ID } from '../beats/generator';
+import { buildRpp } from '../audio/rpp';
 import { blankSong } from '../beats/templates';
 import { normalizeSong, type Store } from '../core/store';
 import { pcName } from '../core/theory';
@@ -414,12 +415,13 @@ export class Actions {
    * Stems keep each track's own effects and the master EQ, width and level, but skip the master
    * compressor and limiter, so they add up to the mix before it.
    */
-  async exportStems(): Promise<void> {
+  /** Stems in a ZIP; with `reaper`, the whole song plus a REAPER project that opens them. */
+  async exportStems(reaper = false): Promise<void> {
     const song = cloneSong(this.store.song);
     const tl = this.engine.timeline;
     let from = 0;
     let to = this.engine.songEndSec();
-    if (this.store.visual.exportRange === 'loop' && song.loop.end > song.loop.start) {
+    if (!reaper && this.store.visual.exportRange === 'loop' && song.loop.end > song.loop.start) {
       from = tl.rawTickToSec(song.loop.start);
       to = tl.rawTickToSec(song.loop.end);
     }
@@ -432,7 +434,8 @@ export class Actions {
     const bar = h('div', { style: { width: '0%' } });
     const status = h('p', null, 'Rendering the full mix…');
     const cancel = h('button', { class: 'btn btn-block', onclick: () => (cancelled = true) }, 'Cancel');
-    const m = modal('Export stems', h('div', null, status, h('div', { class: 'progress' }, bar), cancel), { closable: false });
+    const m = modal(reaper ? 'Export REAPER project' : 'Export stems', h('div', null, status, h('div', { class: 'progress' }, bar), cancel), { closable: false });
+    const stems: { track: Track; file: string }[] = [];
     try {
       const files: { name: string; data: Blob }[] = [];
       const missing = await this.checkSamples(song.tracks);
@@ -448,7 +451,9 @@ export class Actions {
           if (x.id !== t.id) x.notes = (t.duck ?? 0) > 0 && x.kind === 'drums' ? x.notes.filter((n) => n.pitch === 35 || n.pitch === 36) : [];
         }
         const buf = await renderSong(copy, { from, to, tail: 2, dynamics: false });
-        files.push({ name: `${String(i + 1).padStart(2, '0')} ${fileName(t.name)}.wav`, data: encodeWav(buf) });
+        const name = `${String(i + 1).padStart(2, '0')} ${fileName(t.name)}.wav`;
+        files.push({ name, data: encodeWav(buf) });
+        stems.push({ track: t, file: name });
       }
       if (cancelled) {
         toast('Stem export cancelled');
@@ -456,9 +461,13 @@ export class Actions {
       }
       status.textContent = 'Zipping…';
       bar.style.width = '100%';
+      if (reaper) {
+        files.shift();
+        files.push({ name: `${fileName(song.name)}.rpp`, data: new Blob([buildRpp(song, stems, to - from + 2)], { type: 'text/plain' }) });
+      }
       const zip = await zipFiles(files);
       m.close();
-      if (await downloadBlob(zip, `${safeName(song.name)}-stems.zip`)) exportedToast(`Exported ${tracks.length} stems + the full mix`, missing);
+      if (await downloadBlob(zip, `${safeName(song.name)}-${reaper ? 'reaper' : 'stems'}.zip`)) exportedToast(reaper ? `Exported a REAPER project: ${tracks.length} stems and their MIDI` : `Exported ${tracks.length} stems + the full mix`, missing);
     } catch (e) {
       toast(`Stem export failed: ${(e as Error).message}`, 'error', 5000);
     } finally {

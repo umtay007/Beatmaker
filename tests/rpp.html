@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>REAPER export</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { buildRpp, midiLines } from '/src/audio/rpp.ts';
+import { normalizeSong } from '/src/core/store.ts';
+import { BAR, PPQ } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result');
+try {
+  const song=normalizeSong({name:'Demo',bpm:140,bars:4,tracks:[
+    {id:'d',name:'Drums',kind:'drums',instrument:'trap',notes:[{id:1,pitch:36,start:0,dur:24,vel:1},{id:2,pitch:38,start:PPQ,dur:24,vel:.5}]},
+    {id:'m',name:'Lead "hi"',kind:'synth',instrument:'bell',notes:[{id:3,pitch:60,start:0,dur:PPQ,vel:1},{id:4,pitch:60,start:PPQ,dur:PPQ,vel:1}]},
+  ]});
+  song.sections=[{tick:0,name:'Intro'},{tick:2*BAR,name:'Hook'}];
+  song.tempoChanges=[{tick:2*BAR,bpm:120}];
+  const lines=midiLines(song.tracks[1]);
+  // On at 0, off and on again at one beat (960 ticks), off at two beats.
+  assert(lines.join('|')==='E 0 90 3c 7f|E 960 80 3c 00|E 0 90 3c 7f|E 960 80 3c 00','melodic events '+lines.join('|'));
+  assert(midiLines(song.tracks[0])[0]==='E 0 99 24 7f','drums on channel 10');
+  const rpp=buildRpp(song,[{track:song.tracks[0],file:'01 Drums.wav'}],8);
+  assert(rpp.startsWith('<REAPER_PROJECT')&&rpp.trim().endsWith('>'),'envelope');
+  assert(rpp.includes('TEMPO 140 4 4'),'tempo');
+  assert(/MARKER 2 3\.428571 "Hook" 0/.test(rpp),'hook marker at 2 bars of 140 BPM');
+  assert(rpp.includes('PT 3.428571 120 1'),'tempo change');
+  assert(rpp.includes('FILE "01 Drums.wav"'),'stem');
+  assert(rpp.includes('NAME "Lead \'hi\' (MIDI)"')&&rpp.includes('MUTESOLO 1 0 0'),'muted MIDI track');
+  const open=(rpp.match(/^\s*</gm)||[]).length, close=(rpp.match(/^\s*>\s*$/gm)||[]).length;
+  assert(open===close,'balanced blocks '+open+'/'+close);
+  result.textContent='PASS — events, channel 10, tempo + change, markers, stems, MIDI tracks, '+open+' balanced blocks';
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+e.stack;
+}
+</script>

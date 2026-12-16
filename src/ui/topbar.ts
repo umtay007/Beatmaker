@@ -6,6 +6,11 @@ import { showVocalEngineer } from './vocalengineer';
 import { showSpotify } from './spotifyui';
 import { showBeatFinder } from './beatfinder';
 import { showRemix } from './studio';
+import { showBuildSong } from './formui';
+import { showProducer } from './producerui';
+import { showAsk } from './askui';
+import { showCritique } from './critiqueui';
+import { autoMix } from '../audio/automix';
 import { showVst } from './vst';
 import { showStudioRemake } from './studioremakeui';
 import type { AudioEngine } from '../audio/engine';
@@ -15,7 +20,7 @@ import { formatTime } from '../core/timing';
 import { BAR, PPQ, STEP } from '../core/types';
 import { AbPanel } from './abpanel';
 import type { Actions } from './actions';
-import { h, icon, modal, showMenu, type MenuItem } from './dom';
+import { h, icon, modal, showMenu, toast, type MenuItem } from './dom';
 
 export class TopBar {
   readonly el: HTMLElement;
@@ -148,8 +153,26 @@ export class TopBar {
       hint: `${g.bpm[0]}–${g.bpm[1]}`,
       action: () => this.actions.generate({ genre: g.id, bars: 8, key: null, scale: null, bpm: null }),
     }));
+    items.push('-', { label: 'Build full song from this beat…', icon: 'sparkle', action: () => showBuildSong(this.store) });
     items.push('-', { label: 'More options…', icon: 'sparkle', action: () => this.store.setUI({ inspectorTab: 'beat' }) });
     showMenu(anchor, items);
+  }
+
+  private async autoMix(): Promise<void> {
+    toast('Mixing: listening to each part…');
+    try {
+      const { song, report } = await autoMix(this.store.song);
+      this.store.update((s) => {
+        for (const t of s.tracks) {
+          const m = song.tracks.find((x) => x.id === t.id);
+          if (m) Object.assign(t, { volume: m.volume, duck: m.duck });
+        }
+        s.master = song.master;
+      });
+      toast(`Mixed: ${report.length > 4 ? `${report.length - 1} faders moved, ${report[report.length - 1]}` : report.join(', ') || 'already balanced'}. Ctrl+Z undoes it.`, 'ok', 6000);
+    } catch (e) {
+      toast(`Couldn't mix: ${(e as Error).message}`, 'error', 4000);
+    }
   }
 
   private fileMenu(anchor: HTMLElement): void {
@@ -166,6 +189,11 @@ export class TopBar {
       ...(desktop() ? [{ label: 'Find a beat…', icon: 'sparkle', action: () => showBeatFinder() }] : []),
       { label: 'Vocal engineer…', icon: 'sparkle', action: () => showVocalEngineer(this.store, a.palette()) },
       { label: 'Remake a song automatically…', icon: 'sparkle', action: () => void showRemake(this.store, this.engine, a, () => this.ab.open()) },
+      { label: 'Voice memo → song…', icon: 'mic', hint: 'five versions', action: () => showProducer(this.store, this.engine, a.palette()) },
+      { label: 'Build full song…', icon: 'sparkle', hint: 'intro, hooks, switches', action: () => showBuildSong(this.store) },
+      { label: 'Ask the producer…', icon: 'sparkle', hint: '“808 louder”', action: () => showAsk(this.store) },
+      { label: 'Auto mix', icon: 'sliders', hint: 'set the faders', action: () => void this.autoMix() },
+      { label: 'Critique my song…', icon: 'wave', hint: 'weak spots + fixes', action: () => showCritique(this.store) },
       ...(desktop() ? [{ label: 'Remake songs and export everything…', icon: 'sparkle', hint: 'no clicks after', action: () => void desktop()!.chooseSongs() }] : []),
       { label: 'Remake a song: studio engine…', icon: 'sparkle', action: () => showStudioRemake(this.store, this.engine, a, () => this.ab.open()) },
       { label: 'Remix studio…', icon: 'sparkle', action: () => showRemix(this.store,this.engine) },
@@ -177,6 +205,7 @@ export class TopBar {
       { label: 'Export WAV', icon: 'wave', action: () => a.exportWav() },
       { label: 'Export MP3', icon: 'wave', hint: '256 kbps', action: () => void a.exportMp3() },
       { label: 'Export stems', icon: 'wave', hint: 'a WAV per track', action: () => a.exportStems() },
+      { label: 'Export REAPER project', icon: 'wave', hint: 'stems + MIDI, .rpp', action: () => void a.exportStems(true) },
       { label: 'Export MIDI', icon: 'music', action: () => a.exportMidi() },
       { label: 'Export MIDI per track', icon: 'music', hint: 'a .mid per track', action: () => void a.exportMidiTracks() },
     ]);

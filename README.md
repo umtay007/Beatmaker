@@ -9,6 +9,68 @@ when you use them. It can also remake a finished song by itself: give it a recor
 the drums, bass, chords, melody, instruments, mix and timed lyrics as a project you can edit. The visualizer draws each note of your beat as it plays, and you can export the
 result as an MP4 or WebM video.
 
+## From a voice memo to a finished song
+
+**File → Voice memo → song…** takes a recording of you humming, singing or rapping and turns it into
+several full songs to choose from. Every note, sound, section and fader in them stays editable.
+
+1. **Choose a voice memo.** Any audio file works. The app works out whether it is a **melody** (humming
+   or singing on steady notes) or a **vocal to keep** (rap, or singing you want to hear). It also finds the
+   tempo and key. Change any of these if they're wrong.
+2. Pick the **length** (2:00–3:30), the number of **beat switches** (0–3) and the number of **versions** (1–5).
+3. **Make the songs.** Each version is in a different style.
+   - A melody keeps its notes, gets chords fitted to it bar by bar, and moves to each style's own tempo.
+   - A vocal keeps its tempo, comes in on the first verse, and gets a vocal chain, doubles panned left and
+     right, and a beat that steps back while you sing.
+   - Your saved drum packs are used when **Use my saved drum packs** is on.
+4. **Listen** plays a version from its first hook, mixed. **Why it sounds like this** explains the tempo, chords,
+   form, switches and mix. **Keep** loads it (Ctrl+Z goes back) and offers to render the melody with one of your
+   VST3s (Serum suggested). What you keep is remembered: those styles, switch kinds and drum packs come first next time.
+
+**File → Build full song…** does the arranging step on any beat. Your 4–16-bar loop becomes an intro, hooks,
+verses, a bridge and an outro:
+- **Energy:** verses are thinner so the hooks lift.
+- **Transitions:** fills, crashes, a short kick-and-808 drop and a riser lead into each hook.
+- **Beat switches**, in three kinds: **new drums + 808** (same chords), a **feel change** (half-time drums or a
+  tempo shift, never under a kept vocal) and a **whole new beat** in another style (the melody stays, with clashing notes moved).
+- Switched parts go on their own tracks (`· switch 1`), so you can compare and edit them separately.
+
+**File → Ask the producer…** edits the song in plain words, one undo step per request. Some examples:
+- *melody louder in the hook*
+- *new 808*
+- *more hi-hat rolls in the verses*
+- *mute the chords in the intro*
+- *transpose up 2*, *150 bpm*, *swing 20%*
+- *more reverb on the chords*, *kick quieter*
+- *add a harmony in the hook* (a third above in the key, on its own track)
+- *thin the verses*
+- *mix it*
+
+Each change is explained. When you turn a part up or down, a third of that correction is remembered and
+feeds future auto mixes.
+
+**File → Auto mix** renders each part over a hook and sets its fader against the drums: 808 −1 dB, vocal +1,
+melody −4, chords −8, counter −10, plus your learned corrections. Pads duck the kick, and the master gain is set
+so the mix meets the limiter at a steady level. It only changes faders, so you can adjust anything afterwards.
+
+**File → Critique my song…** renders four bars from the middle of each section and points out weak spots, each
+with a **Try a fix** button:
+- hooks that don't lift above the verses
+- an intro as loud as the hook
+- clipping
+- an 808 that doesn't land with the kick
+- a melody buried inside the chords
+- silent bars, no sections, or a song that is too short
+
+**Fix what you can** tries each suggested fix, renders again, and keeps it only if that warning is gone and nothing
+new appears. Otherwise it puts the song back and says why.
+
+**File → Export REAPER project** saves a ZIP with a `.rpp` project, the stems as audio tracks, each part's notes on a
+muted MIDI track (drums on channel 10), plus the tempo, tempo changes and section markers. Swing is printed in the
+stems; the MIDI is straight.
+
+Run every test at once at `/tests/index.html` on the dev server.
+
 ## Remix studio and local plugins
 
 Start with an editable beat. For a recording, run **File → Remake a song automatically**
@@ -484,7 +546,10 @@ src/
   core/      song model, tempo map + swing timeline, music theory & chord detection, store/undo
   audio/     drum kits (synthesized, recorded, user packs), synthesized and sampled instruments, mixer graph, lookahead
              scheduler, offline render, tempo / key / tuning detection
-  beats/     genre-aware beat generator, blank/demo templates
+  beats/     genre-aware beat generator, blank/demo templates, song form (arranger), melody backing,
+             producer run (memo → versions), plain-language commands
+  audio/memo.ts, automix.ts, critique.ts, rpp.ts
+             voice-memo pitch/tempo, auto mix, critique, REAPER export
   midi/      Standard MIDI File parser/writer and GM mapping
   visual/    Canvas2D scene, WebGL post-processing, presets/settings, preview player, video export
   ui/        top bar, track list, piano roll / step grid, inspector, keyboard, file actions

@@ -2325,3 +2325,41 @@ textarea.studio-text {resize:vertical;display:block;margin-top:5px;line-height:1
 .studio-panel select.select {height:40px;padding:0 26px 0 10px;appearance:auto}
 .sample-pads {display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:5px;margin:8px 0}
 .sample-pads .btn {justify-content:center;min-height:36px;font-variant-numeric:tabular-nums}
+
+/* Build full song dialog */
+.form-dialog { display: grid; gap: 10px; max-width: 460px; }
+.form-dialog p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.form-plan { margin: 4px 0; padding-left: 22px; font-size: 12px; line-height: 1.7; }
+.form-plan em { color: var(--accent, #c9f); font-style: normal; }
+
+/* Voice memo → song */
+.producer-dialog { display: grid; gap: 12px; }
+.producer-settings { display: grid; gap: 8px; }
+.producer-versions { display: grid; gap: 6px; }
+.producer-version { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 12px; }
+.producer-version.active { outline: 1px solid var(--accent); }
+.producer-version small { color: var(--muted); }
+.producer-after p { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+
+/* Ask the producer */
+.ask-dialog { display: grid; gap: 10px; }
+.ask-log { max-height: 260px; min-height: 80px; overflow: auto; display: grid; gap: 6px; align-content: start; padding: 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+.ask-log p { margin: 0; font-size: 12px; line-height: 1.45; padding: 6px 9px; border-radius: 8px; max-width: 85%; }
+.ask-you { justify-self: end; background: rgba(61, 224, 255, 0.14); }
+.ask-me { justify-self: start; background: rgba(255, 255, 255, 0.06); }
+.ask-miss { color: var(--muted); }
+.ask-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.ask-examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-examples .chip { font-size: 11px; padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.12); background: transparent; color: var(--muted); cursor: pointer; }
+.ask-examples .chip:hover { color: inherit; border-color: var(--accent); }
+
+/* Critique */
+.critique-dialog { display: grid; gap: 10px; }
+.critique-list { display: grid; gap: 6px; }
+.critique-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; font-size: 12px; background: rgba(255, 255, 255, 0.04); }
+.critique-item.warn { border-left: 3px solid var(--accent-2); }
+.critique-item.good { border-left: 3px solid #4ade80; }
+.critique-item.info { border-left: 3px solid var(--muted); }
+.producer-why { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+.producer-why summary { cursor: pointer; }
+.producer-why ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.5; }

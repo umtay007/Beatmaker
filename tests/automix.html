@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Auto mix</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { generateSong } from '/src/beats/generator.ts';
+import { autoMix, activeRms, MIX_TARGETS } from '/src/audio/automix.ts';
+import { roleOf } from '/src/beats/form.ts';
+import { renderSong } from '/src/audio/render.ts';
+import { Timeline } from '/src/core/timing.ts';
+import { BAR } from '/src/core/types.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const result=document.querySelector('#result'), done=[];
+try {
+  const song=generateSong({genre:'trap',seed:7,bpm:140,bars:8,palette:['#f00','#0f0','#00f','#ff0','#0ff'],intro:false});
+  const synth={Chords:'pad',Melody:'bell','808':'bass808'};
+  for(const t of song.tracks){ if(synth[t.name])t.instrument=synth[t.name]; }
+  song.tracks=song.tracks.filter(t=>t.kind==='drums'||synth[t.name]);
+  song.tracks.find(t=>t.name==='Melody').volume=1.5;
+  song.tracks.find(t=>t.name==='Chords').volume=.05;
+  const before=JSON.stringify(song);
+  const t0=performance.now();
+  const {song:mixed,report}=await autoMix(song);
+  const ms=performance.now()-t0;
+  assert(JSON.stringify(song)===before,'input changed');
+  const tl=new Timeline(mixed);
+  const level=async t=>{const s={...mixed,tracks:[{...t,duck:0}]};delete s.master;return activeRms(await renderSong(s,{from:0,to:tl.tickToSec(8*BAR),tail:.2,dynamics:false,sampleRate:22050}))};
+  const drums=mixed.tracks.find(t=>t.kind==='drums');
+  const ref=await level(drums);
+  for(const t of mixed.tracks){
+    if(t===drums)continue;
+    const rel=(await level(t))-ref, want=MIX_TARGETS[roleOf(t)];
+    assert(Math.abs(rel-want)<1.5,`${t.name} at ${rel.toFixed(1)} dB, want ${want}`);
+    done.push(`${t.name} ${rel.toFixed(1)} dB`);
+  }
+  assert(mixed.tracks.find(t=>t.name==='Chords').duck===3,'pads duck the kick');
+  assert(typeof mixed.master?.gain==='number','master gain set');
+  done.push('master '+mixed.master.gain+' dB','report: '+report.join(', '),(ms/1000).toFixed(1)+' s');
+  result.textContent='PASS — '+done.join(', ');
+} catch(e) {
+  result.textContent='FAIL — '+e.message+'\n'+done.join(', ')+'\n'+e.stack;
+}
+</script>
