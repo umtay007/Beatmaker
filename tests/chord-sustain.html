@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Chord sustain regression</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { extractNotes } from '/src/audio/transcribe.ts';
+import { splitParts } from '/src/audio/parts.ts';
+import { Timeline } from '/src/core/timing.ts';
+import { normalizeSong } from '/src/core/store.ts';
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+try {
+  // A held Ab with fluctuating onset predictions, followed by silence and a new attack.
+  const frames = Array.from({length: 400}, (_, t) => Float32Array.from({length: 88}, (_, p) => p === 23 && (t < 260 || t >= 300) ? 0.75 : 0));
+  const onsets = frames.map((r,t) => r.map(v => t % 20 === 0 ? v : 0));
+  const fragmented = extractNotes(frames, onsets, 0.5, 0.3, 6);
+  const held = extractNotes(frames, onsets, Infinity, 0.3, 6);
+  assert(fragmented.length > held.length, 'Fixture must reproduce repeated onset fragmentation');
+  assert(held.length === 2 && held[0].dur > 2.8 && held[1].start > 3.4, 'Held pitch was chopped or joined across silence');
+  const tl = new Timeline(normalizeSong({bpm:120, tracks:[]}));
+  const raw = [{start:0.1,dur:4,pitch:44,amp:0.8},{start:0.6,dur:2,pitch:48,amp:0.8}];
+  const parts = splitParts(raw,tl,{offset:0,lag:0,bass:false});
+  assert(parts.bass.length === 0 && parts.chords.length === 2, 'Harmonic voices incorrectly routed to bass');
+  assert(parts.chords.find(n=>n.pitch===44).dur === 768, 'Low held chord cut off by next voice');
+  assert(splitParts(raw,tl,{offset:0,lag:0}).bass.length > 0, 'Ordinary bass splitting changed');
+  document.querySelector('#result').textContent = 'PASS: held notes survive onset fluctuations; silence separates attacks; chord voices stay polyphonic; bass routing preserved';
+} catch (e) { document.querySelector('#result').textContent = 'FAIL: '+e.message; throw e; }
+</script></html>

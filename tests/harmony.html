@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Harmony reconstruction</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { normalizeSong } from '/src/core/store.ts';
+import { renderSong } from '/src/audio/render.ts';
+import { rebuildHarmony } from '/src/audio/harmony.ts';
+import { matchHarmony } from '/src/audio/harmonymatch.ts';
+import { transcribePitches } from '/src/audio/transcribe.ts';
+
+const result = document.querySelector('#result');
+const assert = (ok, msg) => { if (!ok) throw Error(msg); };
+try {
+  const signal = new AbortController().signal;
+  const notes = [
+    [48,0,1.8], [52,0,1.8], [55,0,1.8], [53,2,1.8], [57,2,1.8], [60,2,1.8],
+    [72,.25,.45], [74,.75,.45], [76,1.25,.4], [77,2.25,.55], [76,3,.4],
+  ].map(([pitch,start,dur]) => ({ pitch,start,dur,amp:.7 }));
+  const track = (name,instrument,list) => ({
+    name,instrument,kind:'synth',volume:.6,reverb:0,
+    notes:list.map(n => ({ pitch:n.pitch, start:Math.round(n.start*192), dur:Math.round(n.dur*192), vel:.75 })),
+  });
+  const song = normalizeSong({ bpm:120,bars:2,tracks:[
+    track('Chords','epiano',notes.slice(0,6)), track('Melody','flute',notes.slice(6)),
+  ] });
+  const buf = await renderSong(song,{from:0,to:4,tail:0,dynamics:false});
+  const hints = location.search.includes('model')
+    ? await transcribePitches(buf,0,4,{sustain:true,frame:.21,onset:.4,minNote:.05})
+    : { sustained:notes, struck:notes };
+  const {chords,melody} = await rebuildHarmony(buf,song,hints.sustained,hints.struck,signal);
+  for (const [i,part] of [chords,melody].entries()) {
+    const expected = song.tracks[i].notes;
+    assert(part.length === expected.length, 'Unexpected note count on track ' + i + ': ' + part.length);
+    for (const key of expected) {
+      const found = part.find(n => n.pitch === key.pitch && Math.abs(n.start-key.start) < 30);
+      assert(found?.tone && found.dur > key.dur*.5, 'Missing or shortened key ' + key.pitch);
+    }
+    song.tracks[i].notes = part;
+    song.tracks[i].instrument = 'piano';
+  }
+  const ids = ['flute','piano','epiano','pluck','strings','pad','marimba','sinelead'];
+  const choices = await matchHarmony(song,song.tracks,buf,[ids,ids],signal,()=>{});
+  assert(choices.map(m=>m.instrument).join() === 'epiano,flute', 'Selected ' + choices.map(m=>m.instrument));
+  for (const {track,...params} of choices) Object.assign(track,params);
+  const saved = normalizeSong(JSON.parse(JSON.stringify(song)));
+  for (const [i,t] of saved.tracks.entries()) {
+    assert(t.toneMatch?.preset === t.instrument && t.notes.every(n=>n.tone?.levels.length > 1), 'Lost synthesis settings');
+    assert(t.kind === 'synth', 'Expected a playable instrument');
+  }
+  const out = await renderSong(saved,{from:.3,to:.65,tail:0,dynamics:false});
+  const x = out.getChannelData(0);
+  assert(x.every(Number.isFinite) && x.some(y=>Math.abs(y)>.001), 'Silent or invalid playback after seeking');
+  result.textContent = 'PASS — recovered six chord tones, five lead notes, electric piano and flute. Reload and seek passed.';
+} catch (e) {
+  result.textContent = 'FAIL ' + e.stack;
+}
+</script></html>

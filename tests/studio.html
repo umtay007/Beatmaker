@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8"><title>Sampler and remix tests</title>
+<pre id="result">Running…</pre>
+<script type="module">
+import { normalizeSong } from '/src/core/store.ts';
+import { remix,parseRecipe } from '/src/beats/remix.ts';
+import { sampleRoot,trimSample } from '/src/audio/sampletools.ts';
+import { renderSong,encodeWav } from '/src/audio/render.ts';
+import { putFile } from '/src/core/library.ts';
+import { buildEvents } from '/src/audio/graph.ts';
+import { Timeline } from '/src/core/timing.ts';
+import { pluginSettings } from '/src/ui/vst.ts';
+import { describe,distance,excerpt } from '/src/audio/soundmatch.ts';
+import { observations,applyRoll } from '/src/ui/tutorial.ts';
+import { previewSample,samplerBuffer } from '/src/audio/sampler.ts';
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+try{
+ const params=['Filter cutoff','Drive','A Release','B Release','Width'].map((name,index)=>({name,index,value:0,text:''}));
+ const mapped=pluginSettings('cutoff 40%, drive 20%, release 25%, width 1 dB',params);
+ assert(mapped[0]===.4 && mapped[1]===.2 && Object.keys(mapped).length===2,'ambiguous controls or invalid units');
+ const base=normalizeSong({bpm:126,bars:4,tracks:[
+ {kind:'drums',name:'kit',instrument:'trap',notes:[]},
+ {kind:'synth',name:'bass',instrument:'bass808',notes:[{pitch:29,start:0,dur:340,vel:.8}]},
+ {kind:'synth',name:'Keys',instrument:'piano',notes:[{pitch:53,start:0,dur:310,vel:.8}]}]});
+ const before=JSON.stringify(base);
+ const nine=remix(base,'nine','nine vicious beat, 161 bpm with slides',0);
+ const step=remix(base,'step','step team keep my melody',1);
+ assert(nine.bpm===161 && step.bpm===154 && step.tracks[2].instrument==='piano','style/tempo');
+ assert(JSON.stringify(base)===before && nine.tracks[0].mute && nine.tracks[1].mute,'source preservation');
+ assert(nine.tracks[4].notes[0].pitch===29 && buildEvents(nine,new Timeline(nine)).some(e=>e.glideFrom!==undefined),'root or slides');
+ assert(JSON.stringify(nine.tracks[3].notes)!==JSON.stringify(step.tracks[3].notes),'same pattern');
+ assert(parseRecipe('yo make this into a step team beat').style==='step' && parseRecipe('9vicious 150 BPM').style==='nine','prompt');
+ const buf=new AudioBuffer({length:48000,sampleRate:48000});
+ const temp=previewSample(buf);
+ assert(samplerBuffer(temp.id)===buf,'preview unavailable');
+ temp.release();
+ assert(!samplerBuffer(temp.id),'preview retained');
+ const frame={plugin:'Serum',preset:'LD Test',controls:{},notes:[]};
+ const cues=observations({frames:[
+   {...frame,second:1,controls:{cutoff:21}},
+   {...frame,second:2,estimates:{cutoff:40},controls:{cutoff:38}},
+   {...frame,second:3,preset:'',notes:[{pitch:61,start:0,dur:48}]},
+   {...frame,second:4,controls:{cutoff:99}}
+ ]});
+ assert(cues.moves.length===2&&cues.controls.cutoff===38,'control history or lookahead');
+ const target=nine.tracks.find(t=>t.name==='Countermelody');
+ applyRoll(nine,target,cues.roll);
+ assert(target.notes.length===4&&target.notes[3].start===1152&&new Set(target.notes.map(n=>n.id)).size===4,'roll repeat');
+ for(const instrument of ['velvet','haze','prism','bloom','chime','reed','cloud']){
+   const voice=normalizeSong({bpm:120,bars:1,tracks:[{kind:'synth',instrument,notes:[{pitch:64,start:0,dur:144,vel:.85}]}]});
+   const sound=await renderSong(voice,{from:0,to:1,tail:0,dynamics:false,sampleRate:44100});
+   for(let c=0;c<sound.numberOfChannels;c++){
+     const rms=Math.sqrt(sound.getChannelData(c).reduce((a,v)=>a+v*v,0)/sound.length);
+     assert(rms>.002&&rms<.35,instrument+' RMS '+rms);
+   }
+ }
+ const x=buf.getChannelData(0);
+ for(let i=4800;i<43200;i++) x[i]=.25*Math.sin(i*2*Math.PI*(i<24000?220:440)/48000);
+ assert(sampleRoot(buf,.1,.5)===57 && trimSample(buf).start>.09,'root/trim');
+ const ref=await excerpt(buf);
+ const a=describe(ref);
+ for(let c=0;c<2;c++)ref.getChannelData(c).forEach((v,i,x)=>x[i]=v*.4);
+ assert(distance(a,describe(ref))<.01,'gain bias');
+ assert(parseRecipe('cloud drift').lead==='cloud','motion patch prompt');
+ const file=await putFile('test-slices.wav',await encodeWav(buf).arrayBuffer());
+ const s=normalizeSong({bpm:120,bars:1,tracks:[{kind:'synth',instrument:'sampler',volume:1,notes:[{pitch:48,vel:1,start:0,dur:180}],
+ sampler:{file,mode:'slice',points:[.1,.5],pads:[{tune:12,gain:-6,reverse:true}]}}]});
+ const out=await renderSong(s,{from:0,to:1,tail:0,dynamics:false,sampleRate:48000});
+ const y=out.getChannelData(0).slice(480,7200);
+ const cycles=y.filter((v,i)=>i && v>=0 && y[i-1]<0).length;
+ assert(Math.abs(cycles-62)<=2 && Math.max(...y)<.13,'pad pitch/gain/reverse '+cycles);
+ document.querySelector('#result').textContent='PASS — remix, tutorial controls, piano roll, seven synths, sampler and preview cleanup';
+}catch(e){document.querySelector('#result').textContent='FAIL '+e.stack}
+</script>

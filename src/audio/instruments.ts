@@ -1,4 +1,5 @@
 import { EXTRA } from './extra';
+import { SILK } from './silk';
 import { playSample, SAMPLED } from './samples';
 import { drive, GAUSS_LEN, gaussDecay, pulseHarmonics, VoiceKit, wave, type Voice, type VoiceArgs } from './voice';
 
@@ -220,12 +221,12 @@ export const INSTRUMENTS: InstrumentDef[] = [
     octave: 4,
     build(ctx, out, a) {
       const v = new VoiceKit(ctx, out, a, 0.08);
-      const lp = v.filter('lowpass', 1000, 2);
-      lp.frequency.setValueAtTime(2200 + 5000 * a.vel, a.time);
-      lp.frequency.setTargetAtTime(380, a.time + 0.005, 0.11);
-      v.osc('sawtooth').connect(lp);
-      const sq = v.osc('square', 1, -9);
-      const sg = v.gain(0.4);
+        const lp = v.filter('lowpass', 1000, .55);
+        lp.frequency.setValueAtTime(Math.min(5200,900 + v.f * 9 * a.vel), a.time);
+        lp.frequency.setTargetAtTime(Math.max(380,v.f*1.35), a.time + .004, .068);
+        v.osc('sine',1,0,wave(ctx,'reed-pluck',[0,1,.45,.28,.18,.1,.14,.05,.03,.04])).connect(lp);
+        const sq = v.osc('triangle', 2, -5);
+        const sg = v.gain(0.23);
       sq.connect(sg).connect(lp);
       const amp = v.gain(0);
       v.adsr(amp.gain, 0.002, 0.22, 0, a.vel * 0.5);
@@ -427,11 +428,15 @@ export const INSTRUMENTS: InstrumentDef[] = [
     octave: 4,
     build(ctx, out, a) {
       const v = new VoiceKit(ctx, out, a, 0.14);
-      const lp = v.filter('lowpass', 5200, 0.6);
-      for (const d of [-24, -12, 0, 12, 24]) v.osc('sawtooth', 1, d).connect(lp);
-      const amp = v.gain(0);
-      v.adsr(amp.gain, 0.008, 0.3, 0.75, a.vel * 0.11);
-      lp.connect(amp).connect(v.rel);
+        for (const d of [-13,-5,0,5,13]) {
+          const lp=v.filter('lowpass',Math.min(6800,1100+v.f*9*a.vel),.48);
+          lp.frequency.setTargetAtTime(Math.max(950,v.f*3.3),a.time+.035,.19);
+          const amp=v.gain(0);
+          v.adsr(amp.gain,.014+Math.abs(d)*.0006,.29,.63,a.vel*(d===0?.16:.105));
+          const osc=v.osc('sawtooth',1,d);
+          v.lfo(osc.detune,.36+d*.01,1.8);
+          osc.connect(lp).connect(amp).connect(d?v.panned(d/17):v.rel);
+        }
       return v.finish();
     },
   },
@@ -443,13 +448,14 @@ export const INSTRUMENTS: InstrumentDef[] = [
     octave: 5,
     build(ctx, out, a) {
       const v = new VoiceKit(ctx, out, a, 0.07, 0.05);
-      const lp = v.filter('lowpass', 3400, 1.2);
-      const o1 = v.osc('square');
-      const o2 = v.osc('sawtooth', 1, 7);
+        const lp = v.filter('lowpass', Math.min(4700,1100+v.f*6), .48);
+        lp.frequency.setTargetAtTime(Math.max(1050,v.f*2.8),a.time+.04,.14);
+        const o1 = v.osc('triangle');
+        const o2 = v.osc('sine', 1, 5,wave(ctx,'soft-lead',[0,1,.43,.32,.18,.11,.07,.09,.03]));
       o1.connect(v.gain(0.6)).connect(lp);
       o2.connect(lp);
-      v.lfo(o1.detune, 5.6, 14, 0.25);
-      v.lfo(o2.detune, 5.6, 14, 0.25);
+        v.lfo(o1.detune, 5.2, 6, 0.17);
+        v.lfo(o2.detune, 5.2, 6, 0.17);
       const amp = v.gain(0);
       v.adsr(amp.gain, 0.01, 0.2, 0.8, a.vel * 0.22);
       lp.connect(amp).connect(v.rel);
@@ -541,13 +547,13 @@ export const INSTRUMENTS: InstrumentDef[] = [
       const car = v.osc('sine');
       const mod = v.osc('sine', 3.5);
       const mg = v.gain(0);
-      mg.gain.setValueAtTime(v.f * 3.2 * a.vel, a.time);
-      mg.gain.setTargetAtTime(v.f * 0.2, a.time, 0.5);
+        mg.gain.setValueAtTime(v.f * 1.55 * a.vel, a.time);
+        mg.gain.setTargetAtTime(v.f * 0.09, a.time, 0.16);
       mod.connect(mg).connect(car.frequency);
       const amp = v.gain(0);
       v.adsr(amp.gain, 0.002, 1.1, 0, a.vel * 0.3);
       car.connect(amp).connect(v.rel);
-      const p2 = v.osc('sine', 2.76);
+        const p2 = v.osc('sine', 2.008);
       const pg = v.gain(0);
       pg.gain.setValueAtTime(0.08 * a.vel, a.time);
       pg.gain.setTargetAtTime(0, a.time, 0.4);
@@ -573,7 +579,7 @@ export const INSTRUMENTS: InstrumentDef[] = [
   },
 ];
 
-INSTRUMENTS.push(...EXTRA);
+INSTRUMENTS.push(...SILK,...EXTRA);
 
 // Real, recorded instruments. While a sample downloads (or offline) a synth stand-in plays.
 for (const def of SAMPLED) {

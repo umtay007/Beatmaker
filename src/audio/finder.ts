@@ -13,6 +13,7 @@
 import { midiToFreq } from '../core/theory';
 import { Timeline } from '../core/timing';
 import { cloneSong, type Song, type Track } from '../core/types';
+import { passages } from './stemfit';
 import { KITS } from './drums';
 import { fft } from './fft';
 import { INSTRUMENTS } from './instruments';
@@ -206,7 +207,7 @@ export function clampFloor(spec: Spec): void {
 }
 
 /** Masked spectral distance after removing each band's average offset, and the overall level offset (dB). */
-function texture(ref: Spec, cand: Spec, mask: Uint8Array[]): { dist: number; level: number } {
+function texture(ref: Spec, cand: Spec, mask: Uint8Array[]): { dist: number; level: number; color: number } {
   const n = Math.min(ref.db.length, cand.db.length);
   const off = new Float64Array(N_BANDS);
   const cnt = new Float64Array(N_BANDS);
@@ -224,7 +225,10 @@ function texture(ref: Spec, cand: Spec, mask: Uint8Array[]): { dist: number; lev
   const offs: number[] = [];
   for (let b = 0; b < N_BANDS; b++) if (cnt[b] >= 3) offs.push(off[b] / cnt[b]);
   offs.sort((a, b) => a - b);
-  return { dist: k ? sum / k : 99, level: offs.length ? offs[offs.length >> 1] : 0 };
+  const level = offs[offs.length >> 1] ?? 0;
+  // EQ can correct some tilt, but can't replace an absent fundamental or a missing transient.
+  const color = offs.reduce((s, v) => s + Math.max(0, Math.abs(v - level) - 4), 0) / Math.max(1, offs.length);
+  return { dist: k ? sum / k : 99, level, color };
 }
 
 /** Average overtone levels (harmonics 2..8, dB re the fundamental) over the sounding notes. */
@@ -316,7 +320,7 @@ export async function findInstrument(o: FinderOptions): Promise<FinderResult[]> 
 
   const ref = spectrogram(await resampled(o.reference, o.from - o.offset, o.to - o.offset), RATE, o.from);
   clampFloor(ref);
-  const others = o.song.tracks.filter((t) => t.id !== track.id && t.kind !== 'drums' && !t.mute).flatMap((t) => sounding(o.song, t)).filter((n) => n.end > o.from && n.start < o.to);
+  const others = o.song.tracks.filter((t) => t.id !== track.id && t.kind !== 'drums' && t.instrument !== 'sampler' && !t.mute).flatMap((t) => sounding(o.song, t)).filter((n) => n.end > o.from && n.start < o.to);
   const { mask, f0s } = buildMask(ref, notes, others, drums);
   // Recordings stretched far past their range (a trombone up at G6) sound like nothing real.
   const pitches = notes.map((n) => n.pitch).sort((a, b) => a - b);
@@ -338,6 +342,11 @@ export async function findInstrument(o: FinderOptions): Promise<FinderResult[]> 
   Object.assign(solo, { mute: false, solo: false, eqLow: 0, eqMid: 0, eqHigh: 0, hpf: 20, lpf: 20000, fx: undefined, duck: 0, automation: undefined });
   // Start early enough for notes already ringing when the stretch begins.
   const pre = 4;
+  const timeline = new Timeline(base);
+  solo.notes = solo.notes.filter(n => {
+    const sec = timeline.tickToSec(n.start);
+    return sec >= o.from - pre && sec < o.to;
+  });
   const out: FinderResult[] = [];
   let done = 0;
   const one = async (c: FinderCandidate): Promise<void> => {
@@ -354,7 +363,7 @@ export async function findInstrument(o: FinderOptions): Promise<FinderResult[]> 
       const tex = texture(ref, spec, mask);
       const harm = drums ? 0 : harmonicDistance(refProf, harmonicProfile(spec, f0s));
       const env = envelopeDistance(refEnv, envelopeShape(spec, mask, onsets));
-      out.push({ ...c, texture: tex.dist, harmonics: harm, envelope: env, levelDb: tex.level, score: tex.dist + 0.6 * harm + 0.8 * env });
+      out.push({ ...c, texture: tex.dist, harmonics: harm, envelope: env, levelDb: tex.level, score: tex.dist + 0.6 * harm + 0.8 * env + 0.45 * tex.color });
     }
     o.onProgress?.(++done, cands.length, c.label);
   };
@@ -364,6 +373,27 @@ export async function findInstrument(o: FinderOptions): Promise<FinderResult[]> 
     for (let c = queue.shift(); c; c = queue.shift()) await one(c);
   }));
   return out.sort((a, b) => a.score - b.score);
+}
+
+/** Re-audition the finalists elsewhere. Compare like-for-like windows, and use median gain
+ * so an unusually sparse section cannot set the whole song's level. */
+export async function matchAcrossSong(o: FinderOptions, track: Track) {
+  const more = passages(o.song, [track]).filter(s => s.to <= o.from || s.from >= o.to);
+  const first = await findInstrument(o);
+  const finalists = first.slice(0, 4);
+  if (!more.length || !finalists.length) return { results: first, windows: 1 };
+  const rounds = [finalists];
+  for (const span of more) {
+    const results = await findInstrument({ ...o, ...span, candidates: finalists.map(c => c.id), onProgress: undefined });
+    if (results.length) rounds.push(results);
+  }
+  const results = finalists.map(candidate => {
+    const matches = rounds.flatMap(r => r.filter(x => x.id === candidate.id));
+    const levels = matches.map(x => x.levelDb).sort((a,b) => a-b);
+    const score = matches.reduce((s, m) => s + m.score, 0) / matches.length + 2 * (rounds.length - matches.length);
+    return { ...candidate, score, levelDb: (levels[levels.length >> 1] + levels[(levels.length - 1) >> 1]) / 2 };
+  }).sort((a,b) => a.score - b.score);
+  return { results, windows: rounds.length };
 }
 
 /** The stretch to compare when none is chosen: the 8 bars (or fewer) where the track has the most notes. */

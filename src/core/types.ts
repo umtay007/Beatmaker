@@ -16,9 +16,23 @@ export interface Note {
   dur: number;
   /** Velocity 0..1. */
   vel: number;
+  /** Editable resynthesis parameters. The two curves span the note's duration. */
+  tone?: NoteTone;
+}
+
+export interface NoteTone {
+  sub?: boolean;
+  harmonics: number[];
+  levels: number[];
+  cents: number[];
+  width: number;
 }
 
 export type TrackKind = 'drums' | 'synth';
+export interface DrumModel {
+  bands: number[][];
+  sweep?: number[];
+}
 
 /** A sound fitted to a recording (instrument 'fitted'): its overtones, and how a note swells and fades. */
 export interface FittedSound {
@@ -37,8 +51,13 @@ export interface Track {
   kind: TrackKind;
   /** Instrument id (a drum kit id for drum tracks). */
   instrument: string;
+  drumMatch?: { preset: string; voices: Record<number,DrumModel>; tune?: number; decay?: number };
+  /** Blend the selected preset with an additive voice, only while this preset is selected. */
+  toneMatch?: { preset: string; mix: number; gain: number; harmonics: number[]; bendDepth?: number };
   color: string;
   volume: number;
+  /** Fader setting at which an automatically matched volume lane plays at unity trim. */
+  matchedVolume?: number;
   pan: number;
   /** Reverb send 0..1. */
   reverb: number;
@@ -128,6 +147,8 @@ export interface SamplerSettings {
   slices: number;
   /** Slice mode: detected chop points in seconds (from the transients). */
   points?: number[];
+  pads?: { tune:number; gain:number; reverse:boolean }[];
+  transpose?: number;
   /** Loop mode: how many beats the trimmed sound spans (sets the playback speed). */
   beats: number;
   /** Level in dB. */
@@ -174,6 +195,8 @@ export interface Song {
   audioOffset: number;
   /** When a backing audio file is loaded: play the synths too? */
   synthsWithAudio: boolean;
+  /** Keep the original for A/B only; exclude it from normal playback and exports. */
+  referenceOnly?: boolean;
   /** Fine tuning of every synth, in cents (match a reference recording that is not at A = 440 Hz). */
   tuning?: number;
   /** Echo delay time in beats (0.75 = dotted 8th, 2/3 = quarter triplet). */

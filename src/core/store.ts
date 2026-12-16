@@ -1,7 +1,7 @@
 import { loopSignatures, syncLoops, type LoopSigs } from './loops';
 import { AUTO_PARAMS } from './automation';
 import { SCALES } from './theory';
-import { BAR, bumpNoteIds, cloneSong, DEFAULT_MASTER, DEFAULT_SAMPLER, DUCK_RELEASE, HPF_OFF, LPF_OFF, MAX_BARS, newNoteId, newTrackId, STEP, type AutoParam, type SamplerSettings, type SoundfontSettings, type Song, type Track, type TrackFx } from './types';
+import { BAR, bumpNoteIds, cloneSong, DEFAULT_MASTER, DEFAULT_SAMPLER, DUCK_RELEASE, HPF_OFF, LPF_OFF, MAX_BARS, newNoteId, newTrackId, STEP, type AutoParam, type Note, type SamplerSettings, type SoundfontSettings, type Song, type Track, type TrackFx } from './types';
 import { DEFAULT_VISUAL, mergeVisual, type VisualSettings } from '../visual/settings';
 
 export type StoreEvent = 'song' | 'visual' | 'ui' | 'history';
@@ -340,6 +340,49 @@ function normalizeSoundfont(v: unknown): SoundfontSettings | undefined {
   };
 }
 
+function harmonics(v: unknown): number[] | undefined {
+  if (!Array.isArray(v) || !v.length) return;
+  const values = v.slice(0, 14).map(x => num(x, 0, 0, 1));
+  const norm = Math.hypot(...values);
+  return norm > 0 ? values.map(x => x / Math.max(1, norm)) : undefined;
+}
+
+function normalizeTone(v: Note['tone']): Note['tone'] {
+  const h = harmonics(v?.harmonics);
+  if (!h || !Array.isArray(v?.levels) || !Array.isArray(v.cents) || v.levels.length < 2 || v.levels.length !== v.cents.length) return;
+  return {
+    harmonics: h,
+    levels: v.levels.slice(0, 129).map(x => num(x, 1, 0, 1)),
+    sub: v.sub === true || undefined,
+    cents: v.cents.slice(0, 129).map(x => num(x, 0, v.sub ? -2400 : -50, v.sub ? 2400 : 50)),
+    width: num(v.width, 0, 0, 1),
+  };
+}
+
+function normalizeDrums(v: Track['drumMatch']): Track['drumMatch'] {
+  if (typeof v?.preset !== 'string' || !v.voices) return;
+  const voices: typeof v.voices = {};
+  for (const pitch of [36,37,38,39,42,46]) {
+    const model = v.voices[pitch];
+    const rows = model?.bands;
+    if (!Array.isArray(rows) || rows.length < 2 || rows.length > 13 ||
+        !rows.every(row => Array.isArray(row) && row.length === 16)) continue;
+    const sweep = model.sweep;
+    voices[pitch] = {
+      bands: rows.map(row => row.map(x => num(x,0,0,1))),
+      sweep: Array.isArray(sweep) && sweep.length === rows.length ? sweep.map(x => num(x,60,25,250)) : undefined,
+    };
+  }
+  if (Object.keys(voices).length) return { preset:v.preset, voices, tune:num(v.tune,0,-12,12), decay:num(v.decay,1,0.1,1) };
+}
+
+function normalizeMatch(v: Track['toneMatch']): Track['toneMatch'] {
+  const h = harmonics(v?.harmonics);
+  if (!h || typeof v?.preset !== 'string') return;
+  return { harmonics: h, preset: v.preset, gain: num(v.gain, 0.3, 0.001, 4), mix: num(v.mix, 0, 0, 1),
+    bendDepth: v.bendDepth === undefined ? undefined : num(v.bendDepth,1,0,1.5) };
+}
+
 function normalizeFx(v: unknown): TrackFx | undefined {
   if (!v || typeof v !== 'object') return undefined;
   const o = v as Record<string, unknown>;
@@ -365,6 +408,8 @@ function normalizeSampler(v: Partial<SamplerSettings> | undefined): SamplerSetti
     start,
     end: num(v.end, d.end, start + 0.01, 1),
     slices: Math.round(num(v.slices, d.slices, 1, 32)),
+    transpose:num(v.transpose,0,-24,24),
+    pads:Array.isArray(v.pads)?v.pads.slice(0,32).map(p=>({tune:num(p?.tune,0,-24,24),gain:num(p?.gain,0,-24,12),reverse:!!p?.reverse})):undefined,
     points: Array.isArray(v.points) ? v.points.filter((p) => Number.isFinite(p) && p >= 0).slice(0, 32).sort((a, b) => a - b) : undefined,
     beats: num(v.beats, d.beats, 0.25, 256),
     gain: num(v.gain, d.gain, -24, 12),
@@ -404,6 +449,9 @@ export function normalizeSong(song: Partial<Song>): Song {
         instrument: typeof t.instrument === 'string' ? t.instrument : kind === 'drums' ? 'trap' : 'pluck',
         color: typeof t.color === 'string' ? t.color : '#00e5ff',
         volume: num(t.volume, 0.8, 0, 1.5),
+        matchedVolume: t.matchedVolume === undefined ? undefined : num(t.matchedVolume, 1, 0.01, 1.5),
+        toneMatch: normalizeMatch(t.toneMatch),
+        drumMatch: normalizeDrums(t.drumMatch),
         pan: num(t.pan, 0, -1, 1),
         reverb: num(t.reverb, 0.15, 0, 1),
         echo: num(t.echo, 0, 0, 1),
@@ -434,6 +482,7 @@ export function normalizeSong(song: Partial<Song>): Song {
             start: Math.max(0, Math.round(n.start)),
             dur: Math.max(1, Math.round(num(n.dur, STEP))),
             vel: num(n.vel, 0.8, 0.05, 1),
+            tone: normalizeTone(n.tone),
           })),
       };
     }),
@@ -444,6 +493,7 @@ export function normalizeSong(song: Partial<Song>): Song {
     },
     audioOffset: num(song.audioOffset, 0, -600, 600),
     synthsWithAudio: song.synthsWithAudio ?? true,
+    referenceOnly: song.referenceOnly === true,
     tuning: Math.round(num(song.tuning, 0, -100, 100)),
     echoBeats: num(song.echoBeats, 0.75, 0.125, 4),
     sections: normalizeSections(song.sections, bars),

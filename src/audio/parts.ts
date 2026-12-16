@@ -13,6 +13,8 @@ export interface Parts {
 }
 
 export interface PartOptions {
+  /** False for an isolated harmonic stem: its low voices are polyphonic chords, not bass. */
+  bass?: boolean;
   /** Song time of reference time 0 (the song's audioOffset). */
   offset: number;
   /** Grid in ticks (default a 16th). */
@@ -72,18 +74,33 @@ export function splitParts(raw: PitchNote[], tl: Timeline, o: PartOptions): Part
   if (o.kicks) all = all.filter((n) => !(n.pitch < 40 && n.dur <= 2 * grid && o.kicks!.has(n.start)));
   // One note heard in two octaves at once (a sub's fundamental and its harmonic): keep the stronger.
   const drop = new Set<Note>();
+  let lo = 0;
   for (const n of o.dense ? [] : all) {
-    for (const m of all) {
+    if (n.pitch >= 55) continue;
+    while (all[lo].start < n.start - grid) lo++;
+    for (let i = lo; i < all.length && all[i].start <= n.start + grid; i++) {
+      const m = all[i];
       if (m === n || drop.has(m) || drop.has(n)) continue;
       const d = m.pitch - n.pitch;
-      if ((d === 12 || d === 24) && Math.abs(m.start - n.start) <= grid && n.pitch < 55) drop.add(m.vel > n.vel + 0.1 ? n : m);
+      if (d === 12 || d === 24) drop.add(m.vel > n.vel + 0.1 ? n : m);
     }
   }
   all = all.filter((n) => !drop.has(n));
-  /** Notes sounding at a tick (started at or before it, not yet ended). */
-  const sounding = (tick: number, except: Note) => all.filter((m) => m !== except && m.start <= tick && m.start + m.dur > tick);
+  // The two passes run in onset order. Maintain only the voices still sounding
+  // instead of scanning the entire recording again for every detected note.
+  let cursor = 0;
+  let active: Note[] = [];
+  const sounding = (tick: number, except: Note) => {
+    active = active.filter(m => m.start + m.dur > tick);
+    while (cursor < all.length && all[cursor].start <= tick) {
+      const m = all[cursor++];
+      if (m.start + m.dur > tick) active.push(m);
+    }
+    return active.filter(m => m !== except);
+  };
   const bassSet = new Set<Note>();
   for (const n of all) {
+    if (o.bass === false) continue;
     if (n.pitch > 64) continue;
     const others = sounding(n.start, n);
     const below = others.filter((m) => m.pitch < n.pitch && !bassSet.has(m) && m.start === n.start);
@@ -96,14 +113,16 @@ export function splitParts(raw: PitchNote[], tl: Timeline, o: PartOptions): Part
   const bass = monophonic([...bassSet], (a, b) => (a.pitch <= b.pitch ? a : b));
   const inBass = new Set(bass);
   const rest = all.filter((n) => !inBass.has(n));
+  cursor = 0;
+  active = [];
   const melodySet = new Set<Note>();
   for (const n of rest) {
     if (n.pitch < 55) continue;
-    const struck = rest.filter((m) => m !== n && m.start === n.start);
+    const others = sounding(n.start, n).filter((m) => !inBass.has(m));
+    const struck = others.filter(m => m.start === n.start);
     if (struck.some((m) => m.pitch > n.pitch)) continue;
     // The top of a chord struck with it is not melody unless it stands well clear of the chord.
     if (struck.length >= 2 && n.pitch - Math.max(...struck.map((m) => m.pitch)) < 5) continue;
-    const others = sounding(n.start, n).filter((m) => !inBass.has(m));
     if (others.some((m) => m.pitch > n.pitch + 2 && m.start < n.start && !struck.includes(m) && m.dur <= n.dur)) continue;
     melodySet.add(n);
   }
@@ -202,4 +221,41 @@ export function drumNotes(steps: DrumStep[], ticks: number[]): Note[] {
     if (s.hat) add(s.open ? 46 : 42, i, s.hat);
   });
   return out;
+}
+
+/** Combine the held and onset readings of the same harmonic stem. Assign a key to
+ * one voice only and restore repeated attacks inside a sustained activation. */
+export function harmonicParts(held: PitchNote[], attacks: PitchNote[], tl: Timeline, offset: number): Parts {
+  const byKey = new Map<number, PitchNote[]>();
+  for (const n of attacks) {
+    if (n.amp < 0.32) continue;
+    if (!byKey.has(n.pitch)) byKey.set(n.pitch, []);
+    byKey.get(n.pitch)!.push(n);
+  }
+  const combined: PitchNote[] = [];
+  const used = new Set<PitchNote>();
+  for (const n of held) {
+    const end = n.start + n.dur;
+    let current = { ...n };
+    for (const hit of byKey.get(n.pitch) ?? []) {
+      if (hit.start < n.start - 0.055 || hit.start >= end - 0.04 || used.has(hit)) continue;
+      used.add(hit);
+      if (hit.start - current.start < 0.12 || end - hit.start < 0.09) continue;
+      // A weak onset fluctuation should not repeatedly retrigger a long pad.
+      if (hit.amp < Math.max(0.42, n.amp * 0.9) || hit.dur < 0.11) continue;
+      combined.push({ ...current, dur: hit.start - current.start });
+      current = { ...hit, dur: end - hit.start };
+    }
+    combined.push(current);
+  }
+  for (const hit of attacks) if (!used.has(hit) && hit.amp >= 0.34) combined.push(hit);
+  const parts = splitParts(combined, tl, { offset, bass: false, grid: STEP / 2, lag: 0.018 });
+  // Don't double the same key where two activations overlap.
+  const prev = new Map<number, Note>();
+  for (const n of [...parts.chords, ...parts.melody].sort((a,b) => a.start - b.start)) {
+    const last = prev.get(n.pitch);
+    if (last) last.dur = Math.min(last.dur, n.start - last.start);
+    prev.set(n.pitch, n);
+  }
+  return parts;
 }

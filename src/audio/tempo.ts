@@ -199,7 +199,7 @@ export function detectTempo(buf: AudioBuffer, maxSeconds = 60): TempoResult {
   };
   const base = gridFit(bpm);
   let bestAlt = { bpm, fit: base * 1.15 };
-  for (const r of [2 / 3, 3 / 2]) {
+  for (const r of [2 / 3, 3 / 2, 4 / 3, 3 / 4]) {
     const alt = bpm * r;
     if (alt < 60 || alt > 200) continue;
     const f = gridFit(alt);
@@ -282,4 +282,87 @@ export function peakEnvelope(buf: AudioBuffer, rate = 200): Float32Array {
   }
   if (max > 0) for (let i = 0; i < out.length; i++) out[i] /= max;
   return out;
+}
+
+/** Look for a sustained beat switch. A dotted pattern can fool a single global BPM estimate.
+ * Score phase coherence at the eighth and sixteenth subdivisions on independent passages.
+ * Require stable runs on both sides, then align the two grids at a musical boundary. */
+export function beatSwitch(buf: AudioBuffer, bass?: AudioBuffer) {
+  if (buf.duration < 36) return null;
+  const peaks = (source: AudioBuffer) => {
+    const { full, fps, bias } = onsetEnvelopes(source, Math.min(source.duration, 360));
+    const hits: { t: number; w: number }[] = [];
+    for (let i = 2; i < full.length - 2; i++) {
+      if (full[i] < 0.08 || full[i] !== Math.max(...full.subarray(i - 2, i + 3))) continue;
+      hits.push({ t: i / fps + bias + 0.008, w: full[i] ** 1.5 });
+    }
+    return hits;
+  };
+  const hits = peaks(buf);
+  const fit = (from: number, to: number, lo = 80, hi = 180, step = 0.25, events = hits) => {
+    const local = events.filter(h => h.t >= from && h.t < to);
+    let best = { bpm: 0, score: 0, phase: 0 };
+    if (local.length < 12) return best;
+    const weight = local.reduce((s, h) => s + h.w, 0);
+    for (let bpm = lo; bpm <= hi + 1e-6; bpm += step) {
+      let xb = 0, yb = 0, x = 0, y = 0, x2 = 0, y2 = 0;
+      for (const {t, w} of local) {
+        const a = t * bpm * Math.PI / 15;
+        xb += w * Math.cos(a / 2);
+        yb += w * Math.sin(a / 2);
+        const c = Math.cos(a), s = Math.sin(a);
+        x += w * c;
+        y += w * s;
+        x2 += w * (c*c - s*s);
+        y2 += w * 2*c*s;
+      }
+      const score = (0.28 * Math.hypot(xb,yb) + 0.25 * Math.hypot(x,y) + 0.47 * Math.hypot(x2,y2)) / weight;
+      if (score > best.score) best = { bpm, score, phase: Math.atan2(y2,x2) * 15 / (2 * Math.PI * bpm) };
+    }
+    return best;
+  };
+  const windows: ReturnType<typeof fit>[] = [];
+  for (let i = 0; i + 12 <= Math.min(360, buf.duration); i += 6) windows.push(fit(i, i + 12));
+  const first = windows[0];
+  if (!first || first.score < 0.48 || Math.abs(first.bpm - windows[1].bpm) > 1) return null;
+  const change = windows.findIndex((w,i) => i >= 2 && w.score > 0.48 && Math.abs(w.bpm - first.bpm) > 5 &&
+    Math.abs(w.bpm - windows[i + 1]?.bpm) < 1 && windows[i + 1].score > 0.48);
+  if (change < 0) return null;
+  const next = windows[change].bpm;
+  const ratio = next / first.bpm;
+  if ([0.5, 2/3, 0.75, 4/3, 1.5, 2].some(v => Math.abs(v - ratio) < 0.018)) return null;
+  const split = change * 6;
+  const a = fit(0, split, first.bpm - 1, first.bpm + 1, 0.02);
+  let b = fit(split, split + 60, next - 1, next + 1, 0.02);
+  if (a.score < 0.48 || b.score < 0.48) return null;
+  // Dotted drums can line up equally well on a slower grid. Use independent bass
+  // attacks to resolve that ambiguity only when the faster grid also fits the mix.
+  if (bass && b.bpm < 135) {
+    const events = peaks(bass);
+    const alt = b.bpm * 4 / 3;
+    const base = fit(split, split + 60, b.bpm - 0.1, b.bpm + 0.1, 0.02, events);
+    const faster = fit(split, split + 60, alt - 0.1, alt + 0.1, 0.02, events);
+    const second = fit(split, split + 60, alt - 0.1, alt + 0.1, 0.02);
+    if (second.score > 0.28 && faster.score > Math.max(0.25, base.score * 1.18)) b = second;
+  }
+  // The first window voting for the new pulse may straddle the switch. Find the bar
+  // where assigning earlier attacks to A and later ones to B best fits the two grids.
+  const nearby = hits.filter(h => Math.abs(h.t - split) < 12);
+  const alignment = (t: number, grid: typeof a) => {
+    const beats = (t - grid.phase) * grid.bpm / 60;
+    return 0.7 * Math.cos(8 * Math.PI * beats) + 0.3 * Math.cos(4 * Math.PI * beats);
+  };
+  let bars = Math.max(1, Math.round((split - a.phase) * a.bpm / 240));
+  let bestScore = -Infinity;
+  const center = bars;
+  for (let bar = Math.max(1, center - 4); bar <= center + 4; bar++) {
+    const boundary = a.phase + bar * 240 / a.bpm;
+    const score = nearby.reduce((s, h) => s + h.w * alignment(h.t, h.t < boundary ? a : b), 0) - 0.01 * Math.abs(boundary - split);
+    if (score > bestScore) { bestScore = score; bars = bar; }
+  }
+  const at = a.phase + bars * 240 / a.bpm;
+  const joint = b.phase + Math.round((at - b.phase) * b.bpm / 15) * 15 / b.bpm;
+  const bpm = bars * 240 / (joint - a.phase);
+  if (Math.abs(bpm - a.bpm) > 0.4) return null;
+  return { bpm: +bpm.toFixed(3), firstBeat: a.phase, bars, next: +b.bpm.toFixed(2) };
 }

@@ -8,6 +8,7 @@
  * pitchless hits are left out.
  */
 import { newNoteId, STEP, type Note } from '../core/types';
+import { traceBass } from './subtrack';
 
 async function lowpassed(buf: AudioBuffer, cutoff: number): Promise<Float32Array> {
   const ctx = new OfflineAudioContext(1, buf.length, buf.sampleRate);
@@ -116,4 +117,9 @@ export async function transcribeBass(buf: AudioBuffer, o: BassOptions): Promise<
     notes.push({ id: newNoteId(), pitch, start: o.stepTicks[s], dur: len * STEP, vel: Math.round(vel * 100) / 100 });
   });
   return notes;
+}
+
+/** Track an isolated bass continuously, retaining pitch and amplitude curves. */
+export async function stemBass(buf: AudioBuffer, tl: import('../core/timing').Timeline, offset: number, tuning = 0, signal?: AbortSignal): Promise<Note[]> {
+  return traceBass(buf, await lowpassed(buf, 205), tl, offset, tuning, signal);
 }

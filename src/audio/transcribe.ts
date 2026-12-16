@@ -252,6 +252,8 @@ export interface PitchOptions {
   frame?: number;
   /** Shortest note in seconds. */
   minNote?: number;
+  /** Also follow continuous pitch energy, without treating onset peaks as new chord attacks. */
+  sustain?: boolean;
 }
 
 /**
@@ -259,7 +261,7 @@ export interface PitchOptions {
  * include ones grown from sustained activation without a clear onset (Basic Pitch's "melodia
  * trick", good for pads); `struck` only has notes with an onset, cleaner for a bass line.
  */
-export async function transcribePitches(buf: AudioBuffer, from: number, to: number, opts: PitchOptions = {}, onProgress?: (p: number) => void): Promise<{ notes: PitchNote[]; struck: PitchNote[] }> {
+export async function transcribePitches(buf: AudioBuffer, from: number, to: number, opts: PitchOptions = {}, onProgress?: (p: number) => void): Promise<{ notes: PitchNote[]; struck: PitchNote[]; sustained?: PitchNote[] }> {
   const audio = await toModelRate(buf, from, to);
   const { frames, onsets } = await activations(audio, onProgress);
   const minLen = Math.max(2, Math.round((opts.minNote ?? 0.07) * FPS));
@@ -267,6 +269,7 @@ export async function transcribePitches(buf: AudioBuffer, from: number, to: numb
   return {
     notes: at(extractNotes(frames, onsets, opts.onset ?? 0.5, opts.frame ?? 0.3, minLen)),
     struck: at(extractNotes(frames, onsets, opts.onset ?? 0.5, opts.frame ?? 0.3, minLen, 11, false)),
+    ...(opts.sustain ? { sustained: at(extractNotes(frames, onsets, Infinity, opts.frame ?? 0.3, minLen)) } : {}),
   };
 }
 
