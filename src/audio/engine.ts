@@ -215,7 +215,7 @@ export class AudioEngine {
     const t = g.ctx.currentTime;
     const refDb = ab === 'original' && this.abMatch ? this.abGainDb : 0;
     g.mixGate.gain.setTargetAtTime(ab === 'original' ? 0 : 1, t, 0.008);
-    g.refGate.gain.setTargetAtTime(ab === 'remake' ? 0 : Math.pow(10, refDb / 20), t, 0.008);
+    g.refGate.gain.setTargetAtTime(ab === 'remake' || (ab === 'off' && this.song.referenceOnly) ? 0 : Math.pow(10, refDb / 20), t, 0.008);
   }
 
   /** Switch A/B listening (see `ab`). */
@@ -390,20 +390,21 @@ export class AudioEngine {
   private scheduleRange(events: SchedEvent[], from: number, to: number, seg: Segment): void {
     const sched = this.sched!;
     const now = this.ctx!.currentTime;
+    const first = Math.abs(from - seg.song) < 1e-9;
+    if (first) sched.resumeRecordings(events, from, seg.ctx);
     for (let i = lowerBound(events, from); i < events.length && events[i].t < to; i++) {
       const ev = events[i];
       const at = seg.ctx + (ev.t - seg.song);
       // After a long main-thread stall, drop notes that are well overdue rather than firing a burst.
       if (at < now - 0.05) continue;
       try {
-        sched.play(ev.track, ev.note.pitch, ev.note.vel, Math.max(at, now), Math.max(0.02, ev.end - ev.t), ev.glideFrom);
+        sched.play(ev.track, ev.note.pitch, ev.note.vel, Math.max(at, now), Math.max(0.02, ev.end - ev.t), ev.glideFrom, false, 0, ev.note.tone);
       } catch (e) {
         // One bad voice must not stall the scheduler (it would re-schedule this range forever).
         console.warn('Could not schedule a note', e);
       }
     }
     // Automation, as one continuous curve per lane across these chunks.
-    const first = Math.abs(from - seg.song) < 1e-9;
     for (const t of this.song.tracks) {
       if (t.automation) this.graph!.automate(t, this.song, this.timeline, from, to, (sec) => seg.ctx + (sec - seg.song), first);
     }

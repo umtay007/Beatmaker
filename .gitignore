@@ -8,3 +8,4 @@ dist-single/
 *.wav
 *.mid
 shots/
+outputs/

@@ -1,5 +1,7 @@
 import { showLyrics } from './lyricsui';
 import { showRemake } from './remakeui';
+import { showRemix } from './studio';
+import { showVst } from './vst';
 import type { AudioEngine } from '../audio/engine';
 import { GENRES } from '../beats/generator';
 import type { Store } from '../core/store';
@@ -64,7 +66,7 @@ export class TopBar {
       icon('sparkle', 16),
       h('span', { class: 'hide-sm' }, 'Generate'),
     );
-    const fileBtn = h('button', { class: 'btn', onclick: (e: MouseEvent) => this.fileMenu(e.currentTarget as HTMLElement) }, icon('file', 16), h('span', { class: 'hide-sm' }, 'File'), icon('chevron', 14));
+    const fileBtn = h('button', { class: 'btn', 'aria-label': 'File', title: 'File', onclick: (e: MouseEvent) => this.fileMenu(e.currentTarget as HTMLElement) }, icon('file', 16), h('span', { class: 'hide-sm' }, 'File'), icon('chevron', 14));
     const exp = h('button', { class: 'btn btn-primary', onclick: () => actions.exportVideo(), title: 'Export the music video' }, icon('film', 16), h('span', { class: 'hide-sm' }, 'Export video'));
     const help = btn('keyboard', 'Shortcuts & help (?)', () => showHelp());
 
@@ -79,7 +81,7 @@ export class TopBar {
       ),
       h('div', { class: 'transport' }, stopBtn, this.playBtn, this.loopBtn, this.recBtn, this.metroBtn, clock, tempo, this.abBtn),
       h('div', { class: 'spacer' }),
-      h('div', { class: 'actions' }, this.undoBtn, this.redoBtn, h('span', { class: 'hide-md', style: { width: '6px' } }), gen, fileBtn, exp, help),
+      h('div', { class: 'actions' }, this.undoBtn, this.redoBtn, h('button',{class:'btn remix-launch',onclick:()=>showRemix(store,engine)},'Remix'), gen, fileBtn, exp, help),
     );
 
     window.addEventListener('beatmaker:ab-open', () => this.ab.open());
@@ -154,6 +156,8 @@ export class TopBar {
       { label: 'Import MIDI…', icon: 'upload', action: () => a.pickAndOpen('.mid,.midi,audio/midi') },
       { label: 'Load reference audio…', icon: 'wave', action: () => a.pickAndOpen('') },
       { label: 'Remake a song automatically…', icon: 'sparkle', action: () => showRemake(this.store, this.engine, a, () => this.ab.open()) },
+      { label: 'Remix studio…', icon: 'sparkle', action: () => showRemix(this.store,this.engine) },
+      { label: 'VST3 on selected track…', icon: 'sliders', action: () => showVst(this.store,this.engine) },
       { label: 'Load drum pack…', icon: 'drum', hint: 'any sample pack', action: () => a.loadDrumPack() },
       { label: 'Lyrics…', icon: 'mic', hint: 'shown in the video', action: () => showLyrics(this.store, this.engine) },
       '-',

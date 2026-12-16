@@ -44,6 +44,14 @@ export function samplerBuffer(id: string): AudioBuffer | undefined {
   return buffers.get(id);
 }
 
+/** Keep previews out of the user's permanent sample library. */
+export function previewSample(buf:AudioBuffer) {
+  const id='preview-'+crypto.randomUUID();
+  buffers.set(id,buf);
+  loads.set(id,Promise.resolve(buf));
+  return {id,release:()=>{buffers.delete(id);loads.delete(id);reversed.delete(id)}};
+}
+
 /** Load every sound the song's sampler tracks use. */
 export function ensureSamplerFiles(tracks: Track[]): Promise<void> {
   const ids = new Set(tracks.filter((t) => t.instrument === 'sampler' && t.sampler?.file).map((t) => t.sampler!.file));
@@ -114,10 +122,12 @@ export function guessBeats(seconds: number, bpm: number): number {
 }
 
 /** Play the sampler for one note. Returns null when there's nothing to play (sound missing, key off the slices). */
-export function playSampler(ctx: BaseAudioContext, out: AudioNode, s: SamplerSettings, a: VoiceArgs, bpm: number): Voice | null {
+export function playSampler(ctx: BaseAudioContext, out: AudioNode, s: SamplerSettings, a: VoiceArgs, bpm: number, elapsed = 0): Voice | null {
   const raw = buffers.get(s.file);
   if (!raw) return null;
-  const buf = s.reverse ? reverse(s.file, raw) : raw;
+  const pad = s.mode==='slice' ? s.pads?.[Math.round(a.pitch)-SLICE_BASE] : undefined;
+  const backwards = !!s.reverse !== !!pad?.reverse;
+  const buf = backwards ? reverse(s.file, raw) : raw;
   // With reverse on, the trim still means the same part of the sound: mirror it.
   const [lo, hi] = s.reverse ? [1 - s.end, 1 - s.start] : [s.start, s.end];
   let offset = lo * buf.duration;
@@ -125,13 +135,17 @@ export function playSampler(ctx: BaseAudioContext, out: AudioNode, s: SamplerSet
   let rate = 1;
   let loop = false;
   if (s.mode === 'pitch') {
-    rate = Math.pow(2, (a.pitch - s.root) / 12);
+    rate = Math.pow(2, (a.pitch - s.root + (s.transpose??0)) / 12);
+    offset += elapsed * rate;
+    length -= elapsed * rate;
+    if (length <= 0) return null;
   } else if (s.mode === 'slice') {
-    const b = sliceBounds({ ...s, start: lo, end: hi, points: s.reverse ? undefined : s.points }, buf);
+    const b = sliceBounds(s, raw);
     const i = Math.round(a.pitch) - SLICE_BASE;
     if (i < 0 || i >= b.length - 1) return null;
-    offset = b[i];
+    offset = backwards ? Math.max(0,buf.duration-b[i+1]) : b[i];
     length = b[i + 1] - b[i];
+    rate = 2 ** (((s.transpose??0)+(pad?.tune??0))/12);
   } else {
     // Loop: stretch the region to `beats` beats of the song.
     rate = Math.max(0.25, Math.min(4, length / ((s.beats * 60) / bpm)));
@@ -143,9 +157,9 @@ export function playSampler(ctx: BaseAudioContext, out: AudioNode, s: SamplerSet
   const g = ctx.createGain();
   // Silent until the note starts, so a ramp scheduled before any other event starts from 0.
   g.gain.value = 0;
-  const level = Math.pow(Math.max(0.05, a.vel), 1.2) * Math.pow(10, s.gain / 20);
+  const level = Math.pow(Math.max(0.05, a.vel), 1.2) * Math.pow(10, (s.gain+(pad?.gain??0)) / 20);
   const t = a.time;
-  const atk = Math.max(0.002, s.attack);
+  const atk = elapsed ? 0.002 : Math.max(0.002, s.attack);
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(level, t + atk);
   src.connect(g).connect(out);

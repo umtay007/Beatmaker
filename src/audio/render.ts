@@ -30,18 +30,21 @@ export async function renderSong(song: Song, opts: RenderOptions): Promise<Audio
   const graph = new Graph(ctx, { dynamics });
   graph.applyMix(song, false, tl.secToTick(opts.from));
   graph.out.connect(ctx.destination);
-  await Promise.all([ensureSongSamples(song.tracks), ensureSamplerFiles(song.tracks), ensureUserFonts(song.tracks)]);
+  const active = song.tracks.filter(t => !t.mute);
+  await Promise.all([ensureSongSamples(active), ensureSamplerFiles(active), ensureUserFonts(active)]);
   const kits: KitBuffers = new Map();
-  for (const id of new Set(song.tracks.filter((t) => t.kind === 'drums').map((t) => t.instrument))) {
+  for (const id of new Set(active.filter((t) => t.kind === 'drums').map((t) => t.instrument))) {
     kits.set(id, await loadKit(id, sr));
   }
   const sched = new NoteScheduler(graph, kits);
-  for (const ev of buildEvents(song, tl)) {
+  const events = buildEvents({ ...song, tracks: active }, tl);
+  sched.resumeRecordings(events, opts.from, 0);
+  for (const ev of events) {
     if (ev.t < opts.from || ev.t >= opts.to) continue;
-    sched.play(ev.track, ev.note.pitch, ev.note.vel, ev.t - opts.from, Math.max(0.02, ev.end - ev.t), ev.glideFrom);
+    sched.play(ev.track, ev.note.pitch, ev.note.vel, ev.t - opts.from, Math.max(0.02, ev.end - ev.t), ev.glideFrom, false, 0, ev.note.tone);
   }
   for (const t of song.tracks) if (t.automation) graph.automate(t, song, tl, opts.from, opts.from + length, (sec) => sec - opts.from, true);
-  if (opts.backing) {
+  if (opts.backing && !song.referenceOnly) {
     graph.synthBus.gain.value = song.synthsWithAudio ? 1 : 0;
     graph.backing.gain.value = opts.backingVolume ?? 1;
     const src = ctx.createBufferSource();
@@ -59,7 +62,7 @@ export async function renderSong(song: Song, opts: RenderOptions): Promise<Audio
 }
 
 /** Encode an AudioBuffer as a 16-bit PCM WAV file. */
-export function encodeWav(buf: AudioBuffer): Blob {
+export function encodeWav(buf: AudioBuffer, preventClipping = false): Blob {
   const ch = Math.min(2, buf.numberOfChannels);
   const len = buf.length;
   const bytes = 44 + len * ch * 2;
@@ -81,10 +84,12 @@ export function encodeWav(buf: AudioBuffer): Blob {
   str(36, 'data');
   view.setUint32(40, len * ch * 2, true);
   const chans = Array.from({ length: ch }, (_, i) => buf.getChannelData(i));
+  let peak = 1;
+  if (preventClipping) for (const channel of chans) for (const sample of channel) peak = Math.max(peak, Math.abs(sample));
   let o = 44;
   for (let i = 0; i < len; i++) {
     for (let c = 0; c < ch; c++) {
-      const v = Math.max(-1, Math.min(1, chans[c][i]));
+      const v = Math.max(-1, Math.min(1, chans[c][i] / peak));
       view.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
       o += 2;
     }

@@ -9,6 +9,97 @@ when you use them. It can also remake a finished song by itself: give it a recor
 the drums, bass, chords, melody, instruments, mix and timed lyrics as a project you can edit. The visualizer draws each note of your beat as it plays, and you can export the
 result as an MP4 or WebM video.
 
+## Remix studio and local plugins
+
+Start with an editable beat. For a recording, run **File → Remake a song automatically**
+first. Open **Remix**, type a request, then use **Before**, **Hear remix** and **Next take**
+to compare four variations. **Apply remix** is undoable. The rhythm generator follows your
+bass or chord notes and mutes the previous rhythm tracks. It recognizes Nine Vicious,
+Step Team and Dark trap, plus instructions such as “keep my melody”, “drums only”,
+“no slides”, “triplet rolls”, “154 BPM” and “20% swing”. The highlighted style is the
+starting point for an unrecognized request.
+
+On the local server, **Hear remix** and **Apply remix** can scan the
+[Nine Vicious tutorial](https://www.youtube.com/watch?v=s3IafyrM6Yo) and the
+[Step Team tutorial](https://www.youtube.com/watch?v=QhdZh6scgKU).
+The first scan samples up to 12 video frames, normally three seconds apart.
+Under **Learn from a tutorial**, change the start second or spacing and press **Watch**
+to inspect another section. Search YouTube, paste a link or select **Local video**.
+Public scans require FFmpeg on PATH and contact YouTube. Local videos stay on this computer.
+The browser caches observations by video ID or local filename. **Clear scan** drops the active result
+and switches off automatic watching. **Read cues** uses saved notes, captions or descriptions.
+
+For a broader pass, open **Learn from a tutorial**, enable **Scan scene changes**
+and press **Watch** or **Local video**. The scanner checks up to 96 positions across a
+public video and reads up to 24 frames chosen by scene changes. Local scans use up to
+80 positions and 20 frames. Videos up to 30 minutes are supported. This can miss brief
+changes. For public videos the scanner also looks for supported percentages in nearby
+English captions. Use the saved scans menu to switch lessons. Rescanning the same
+video replaces the earlier observations. No tutorial audio is used in the project.
+
+Review the detected preset, tempo, knob readings and available piano rolls before applying.
+The scanner looks for labeled FL Studio keyboards and repeating bar lines. It quantizes
+visible notes to sixteenths and repeats the selected phrase on the countermelody.
+If the grid is unreadable, the generated pattern stays in place. Glare, scrolling,
+cropping, themes and small labels can cause errors. The ≈ symbol marks a dial estimate.
+The renderer uses the latest supported values through the chosen frame. It does
+not replay continuous knob motion. Override values with a request like
+“Nine Vicious, Serum, cutoff 45%, keep my tempo” or enter a preset name.
+
+Automatic rendering uses a matching installed instrument, defaulting to Serum for
+an unspecified instrument. Choose **Built-in instruments only** to skip native code.
+The host can load matching .vstpreset files under the plugin directory. For Serum 2
+it also searches the adjacent Presets folder and ZIPs in `Serum banks` for .SerumPreset
+files. It transfers supported oscillator, filter and envelope controls. Custom wavetables,
+routing and effects may differ. Review the render message for substitutions or skipped settings.
+The VST lead plays from a frozen sampler track. Its source MIDI stays on the muted
+Countermelody track. Preview uses temporary memory. Save a project ZIP to include the render.
+
+### Match a sound
+
+Select a source track or use **Load reference** with a short, isolated instrument.
+When a separated music stem is available the studio selects it by default.
+**No sound matching** skips auditions. A backing mix can bias the result toward drums
+or vocals. During **Hear remix** the studio compares up to four seconds of the reference
+with short renders of the new countermelody. No reference file is added to the song.
+
+- **Serum 2** tries a shortlist of partial presets and then adjusts controls on the best
+  candidate. Explicit preset overrides lock the patch choice. Supplied knob percentages
+  take precedence over trial values. The local plugin process receives a short PCM excerpt.
+- **Built-in instruments only** auditions seven voices including Satin reed, Opal chime
+  and Cloud drift. It renders the best candidate again with fitted EQ and keeps the EQ
+  only if the score improves. Name a voice in the request to lock it.
+
+Lower distance means more similar measured tone, stereo width and dynamics. Compare
+scores within a single audition. The two engines use different scales. **Apply remix**
+uses the preview settings when the inputs are unchanged. It renders the entire part,
+so a plugin with random modulation can sound slightly different on successive runs.
+
+**Sampler** detects the root of pitched one-shots. **Trim & level** removes edge silence
+and sets the peak near −1 dB. In **Chopped**, select a pad for individual tuning, gain
+and reverse. Shift-click to split, Alt-click to merge. Write the chops to the track to
+rearrange the pattern. Writing replaces that track's notes and supports undo.
+
+**File → VST3 on selected track** and **Tools → VST3 instrument or effect** use the
+local development server. Run `npm run dev` and open the loopback URL. The standalone
+HTML supports remix presets, pasted notes and sampling. Live tutorial lookup and native
+plugins require the local server. The server uses `tools/sep/venv/Scripts/python.exe`
+when present, otherwise `python` on PATH. Install the dependencies into that interpreter
+with `python -m pip install -r tools/studio-requirements.txt` if needed.
+
+The host lists VST3 files under `VSTS` and the standard system plugin folder. Only load
+trusted native plugins. **Load controls** opens a fresh plugin instance in a separate
+process. Filter controls or use **Map controls** with “cutoff 40%, drive 15%”.
+Percentages use normalized plugin values. Ambiguous names are skipped. The host remembers
+rendered control values locally. It does not open native editors, load arbitrary preset
+banks or handle plugin activation. Plugins needing a selected patch or interactive setup
+may return silence or time out.
+
+Instruments receive note pitch, velocity and timing. Effects receive the solo track audio.
+**Render to sampler** freezes up to 359 seconds and mutes the source, preserving its notes.
+Save the project ZIP for portable playback. Re-render after editing the source MIDI.
+Open `/tests/studio.html` on the local server to check the sampler, remix and control mapping.
+
 ## Features
 
 **Make the beat**
@@ -88,13 +179,13 @@ result as an MP4 or WebM video.
 **Remake an existing beat**
 
 - **Remake a song automatically** (File → Remake a song automatically…). Pick the recording and it
-  works out the tempo, key and tuning; separates it into drums, bass, melody and vocals (Meta's
-  HTDemucs, running in your browser); writes the drums from a beat detector, the bass from its own
-  808 tracker, and the chords and melody from Basic Pitch; tidies each part by its repeats and
-  links the repeats as loops; names the sections; picks the closest instrument and kit for each
-  part with the instrument finder; fits each track's level and tone to its stem; matches the master
-  to the original without its vocals; and can put the original's vocals on a track and write out
-  their lyrics, timed. Nothing is uploaded. The models download once (about 180 MB for separation,
+  works out the tempo, key and tuning. It checks for a sustained tempo switch and separates the
+  recording into drums, bass, harmony and vocals with HTDemucs. It tracks individual drum attacks,
+  follows changes in bass pitch and combines held notes with repeated attacks from Basic Pitch.
+  It compares instruments across active passages, fits the chords and lead together, follows
+  level changes bar by bar and checks the master against the requested mix. You can also keep the
+  original vocals on a track and transcribe timed lyrics. Nothing is uploaded. The models download
+  once (about 180 MB for separation,
   100 MB for the lyrics) and it takes a few minutes, longer without a GPU. Then press **B** to
   compare with the original.
 - **A/B compare** (B, or the A/B button): switch between the original and your remake while both
@@ -157,6 +248,51 @@ result as an MP4 or WebM video.
   `.zip` with those sounds inside, so it opens with them in any browser.
 
 ## Getting started
+
+For the closest instrumental to a recording, use **File → Remake a song automatically… →
+Download instrumental (remove vocals)**. This sums the separated drums, bass and other stems,
+preserves the full recording length, and scales peaks only when needed to avoid WAV clipping.
+Separation can leave vocal residue or other artifacts; editable note transcription is approximate,
+not a 1:1 reconstruction. Lyrics and original vocals are off by default. Automatic remakes keep
+the full reference for A/B comparison only. Selected recordings and sampled drum hits play as
+project tracks and are included in audio exports.
+
+**Choosing a remake**
+
+- Keep the defaults for an editable project without the original recording. **Sample the drum hits**
+  is optional and saves isolated one-shots as a playable kit in the browser.
+- Separated drums use a synthesized kit. The studio measures each voice's attack and decay
+  across 16 frequency bands and follows the kick's pitch drop. Use **Kit tuning** and
+  **Kit decay** in FX to adjust the sound. Switching kits bypasses the synthesized voices.
+- On separated bass, the piano roll shows the pitch curve over each 808 note. Dragging and
+  stretching the note moves and scales the curve. Set **Bend depth** to 100% to follow the
+  measured pitch or 0% to hold the key flat. These curves live in the Beatmaker project.
+- With **Separate the parts first**, the studio checks predicted notes against both stereo
+  channels, distinguishes repeated attacks from held notes and auditions chords and lead
+  together. Each note can carry overtone levels, pitch movement, dynamics and stereo width.
+  The oscillator layer follows edits to pitch and length. Adjust **Harmonics** in the track
+  effects to blend it with the selected instrument. Zero plays the preset alone.
+  Switching presets bypasses the layer. MIDI exports omit the synthesis settings.
+- Select **Keep recording** for a part whose sound matters more than editing every note.
+  For example, keep **Chords + melody** and rebuild the rhythm section. To switch back,
+  mute the corresponding recording and unmute its note tracks. Save the project ZIP to carry
+  the audio to another browser. MIDI files contain notes only.
+- **Follow the original mix** adds volume automation where a part drops out or changes level.
+  The track fader trims the matched curve. Edit the Volume lane to change individual bars.
+- Under **Timing and instrument search**, enter a steady BPM to override automatic tempo
+  detection. Automatic timing can miss gradual tempo changes or choose a different subdivision.
+  **Tidy repeats** is available when working from a full mix.
+- Compare versions with **B**. Repeating a remake of the same loaded recording reuses its
+  separated tracks. Changing the file clears them.
+
+Open `/tests/rhythm.html` for overlapping drum hits, rolls, 808 slides and seeking.
+Open `/tests/harmony.html` to check a known electric piano and flute performance.
+Append `?model` to run the pitch model too. Open `/tests/remake-fidelity.html` for synthetic checks of timing,
+pitch changes, automation, partial renders and mute isolation.
+
+Regression check: with the dev server running, open `/tests/reference-audio.html`; it should show
+`PASS` for reference isolation, A/B, saved settings, stem summing and WAV peak protection.
+Local generated audio belongs in `outputs/` (ignored by Git and the dev-server watcher).
 
 ```bash
 npm install

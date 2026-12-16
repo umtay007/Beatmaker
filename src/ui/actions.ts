@@ -530,8 +530,7 @@ export class Actions {
   }
 
   /** Measure the reference's mix (EQ, dynamics, width, reverb, echo, saturation, pumping). */
-  analyzeReference(): SoundReport | null {
-    const buf = this.engine.backingBuffer;
+  analyzeReference(buf = this.engine.backingBuffer): SoundReport | null {
     if (!buf) {
       toast('Load the original track first (File → Load reference audio…)', 'error', 4000);
       return null;
@@ -546,8 +545,9 @@ export class Actions {
    * width and level with the same stretch of the reference, and set the master EQ, width and gain
    * (two passes). Also carry over the measured reverb length and echo timing.
    */
-  async matchMix(report: SoundReport, onProgress?: (msg: string) => void): Promise<string[]> {
-    const ref = this.engine.backingBuffer;
+  async matchMix(report: SoundReport, onProgress?: (msg: string) => void,
+    target?: { reference: AudioBuffer; from: number; to: number; signal: AbortSignal }): Promise<string[]> {
+    const ref = target?.reference ?? this.engine.backingBuffer;
     if (!ref) return [];
     const song = this.store.song;
     // The comparison renders the song: fit the recorded instruments, not their stand-ins.
@@ -556,19 +556,22 @@ export class Actions {
     // would pull the EQ towards the mids), otherwise the start of the song. 30 s is plenty.
     const tl = this.engine.timeline;
     const useLoop = song.loop.enabled && song.loop.end > song.loop.start;
-    const from = useLoop ? tl.rawTickToSec(song.loop.start) : 0;
-    const to = Math.min(useLoop ? tl.rawTickToSec(song.loop.end) : this.engine.songEndSec(), from + 30);
+    const from = Math.max(song.audioOffset, target?.from ?? (useLoop ? tl.rawTickToSec(song.loop.start) : 0));
+    const to = Math.min(target?.to ?? (useLoop ? tl.rawTickToSec(song.loop.end) : this.engine.songEndSec()), from + 30);
     // The reference plays at song time − audioOffset.
     const refFrom = Math.max(0, from - song.audioOffset);
-    const len = Math.max(2, Math.min(to - from, ref.duration - refFrom));
+    const len = Math.min(to - from, ref.duration - refFrom);
+    if (len < 0.25) return [];
     const goal = mixStats(ref, refFrom, len);
+    if (goal.rms < -75) return [];
     const master: MasterSettings = { ...DEFAULT_MASTER, eq: [...DEFAULT_MASTER.eq] };
     if (report.reverb !== null) master.reverbSize = Math.round(Math.max(0.8, Math.min(4.5, report.reverb)) * 10) / 10;
     // Sidechain: if the original pumps, duck the song's melodic tracks on the kick, then correct
     // the depth from how far the rendered mids dip compared with the original's.
     const hasKick = song.tracks.some((t) => t.kind === 'drums' && !t.mute && t.notes.some((n) => n.pitch === 35 || n.pitch === 36));
     const userDucked = song.tracks.filter((t) => (t.duck ?? 0) > 0).map((t) => t.id);
-    const duckIds = report.pump !== null && hasKick ? (userDucked.length ? userDucked : song.tracks.filter((t) => t.kind === 'synth' && t.notes.length).map((t) => t.id)) : [];
+    const melodic = song.tracks.filter(t => t.kind === 'synth' && !t.mute && t.notes.length && !(target && t.instrument === 'sampler'));
+    const duckIds = report.pump !== null && hasKick ? (userDucked.length ? userDucked : melodic.map(t => t.id)) : [];
     // In a full mix the dip reads at roughly 0.4× the ducking depth (the kick and undocked parts fill it).
     const DIP_PER_DB = 0.42;
     let duck = report.pump !== null ? Math.round(Math.max(3, Math.min(18, report.pump / DIP_PER_DB)) * 2) / 2 : 0;
@@ -578,9 +581,11 @@ export class Actions {
       const copy = cloneSong(song);
       copy.master = m;
       for (const t of copy.tracks) if (duckIds.includes(t.id)) t.duck = duck;
-      const buf = await renderSong(copy, { from, to: from + len, tail: 0 });
-      if (duckIds.length) tried.push([duck, pumpDip(buf, 0, len, song.bpm, beatPhase(0, from, song.bpm))]);
-      return mixStats(buf, 0, len);
+      target?.signal.throwIfAborted();
+      const pre = Math.min(4, from);
+      const buf = await renderSong(copy, { from: from - pre, to: from + len, tail: 0 });
+      if (duckIds.length) tried.push([duck, pumpDip(buf, pre, len, song.bpm, beatPhase(0, from, song.bpm))]);
+      return mixStats(buf, pre, len);
     };
     // Step the depth towards the original's dip, using the measured slope once there are two tries.
     const fixDuck = () => {
@@ -596,6 +601,7 @@ export class Actions {
     };
     onProgress?.('Rendering your mix…');
     let mine = await render(master);
+    if (mine.rms < -75) return [];
     master.eq = matchGains(goal.bands, mine.bands);
     master.width = Math.round(Math.max(0, Math.min(2.5, Math.pow(10, (goal.width - mine.width) / 20))) * 100) / 100;
     fixDuck();
@@ -607,6 +613,12 @@ export class Actions {
     // EQ moves change the side/mid balance too (bass is mono), so correct the width again.
     master.width = Math.round(Math.max(0, Math.min(2.5, master.width * Math.pow(10, (goal.width - mine.width) / 20))) * 100) / 100;
     master.gain = Math.round(Math.max(-12, Math.min(9, goal.rms - mine.rms)) * 2) / 2;
+    if (target) {
+      onProgress?.('Checking the mastered level…');
+      const measured = await render(master);
+      target.signal.throwIfAborted();
+      master.gain = Math.round(Math.max(-12, Math.min(9, master.gain + goal.rms - measured.rms)) * 2) / 2;
+    }
     const changes: string[] = [];
     const fmtHz = (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f));
     const big = master.eq.map((g, i) => [g, i] as const).filter(([g]) => Math.abs(g) >= 2);
@@ -622,7 +634,7 @@ export class Actions {
         s.echoBeats = report.echo.beats;
         if (!s.tracks.some((t) => (t.echo ?? 0) > 0)) {
           // Put the echo on the lead: the highest synth part.
-          const synths = s.tracks.filter((t) => t.kind === 'synth' && t.notes.length);
+          const synths = melodic;
           const avg = (t: (typeof synths)[number]) => t.notes.reduce((a, n) => a + n.pitch, 0) / t.notes.length;
           const lead = synths.sort((a, b) => avg(b) - avg(a))[0];
           if (lead) {

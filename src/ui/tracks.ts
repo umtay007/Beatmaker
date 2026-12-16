@@ -80,7 +80,7 @@ export class TracksPanel {
       r.eye.replaceChildren(icon(t.visible ? 'eye' : 'eyeOff', 15));
       r.eye.title = t.visible ? 'Shown in video (click to hide)' : 'Hidden from video (click to show)';
       if (document.activeElement !== r.vol) r.vol.value = String(t.volume);
-      r.vol.style.setProperty('--pct', `${(t.volume / 1.2) * 100}%`);
+      r.vol.style.setProperty('--pct', `${(t.volume / 1.5) * 100}%`);
     }
     const count = this.el.querySelector('.track-count');
     if (count) count.textContent = String(song.tracks.length);
@@ -98,7 +98,7 @@ export class TracksPanel {
         type: 'range',
         class: 'range track-vol',
         min: 0,
-        max: 1.2,
+        max: 1.5,
         step: 0.01,
         'aria-label': `${t.name} volume`,
         title: 'Volume',

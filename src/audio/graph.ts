@@ -7,6 +7,8 @@ import { BAR, DUCK_RELEASE, HPF_OFF, LPF_OFF, type Note, type Song, type Track }
 import { EQ_BANDS } from './analyze';
 import { instrumentFor, type Voice } from './instruments';
 import { playSampler } from './sampler';
+import { matchedVoice } from './matchedvoice';
+import { drumSound } from './drumvoice';
 
 export interface TrackBus {
   input: GainNode;
@@ -319,7 +321,8 @@ export class Graph {
         set(p, v);
       };
       const vol = val('volume', t.volume);
-      put(b.vol.gain, audible ? vol : 0);
+      const trim = t.matchedVolume && auto?.volume?.length ? t.volume / t.matchedVolume : 1;
+      put(b.vol.gain, audible ? (vol === null ? null : vol * trim) : 0);
       put(b.pan.pan, val('pan', t.pan));
       put(b.send.gain, val('reverb', t.reverb));
       put(b.echo.gain, val('echo', t.echo ?? 0));
@@ -390,7 +393,7 @@ export class Graph {
       if (def.id === 'pedal') continue; // shapes note lengths (buildEvents), not a mixer setting
       const p = this.autoParam(b, def.id);
       const map = (v: number) => {
-        if (def.id === 'volume') return audible ? v : 0;
+        if (def.id === 'volume') return audible ? v * (track.matchedVolume ? track.volume / track.matchedVolume : 1) : 0;
         // "Open" is transparent: Nyquist for the high cut, 1 Hz for the low cut.
         if (def.id === 'lpf') return v >= LPF_OFF ? nyquist : Math.min(v, nyquist);
         if (def.id === 'hpf') return v <= HPF_OFF ? 1 : v;
@@ -486,6 +489,7 @@ export type KitBuffers = Map<string, Map<number, AudioBuffer>>;
 interface Playing {
   voice: Voice;
   end: number;
+  recording?: boolean;
 }
 
 /** Turns note events into sound on a Graph. */
@@ -500,18 +504,42 @@ export class NoteScheduler {
     readonly kits: KitBuffers,
   ) {}
 
+  /** A seek, loop or partial export can start inside a long recorded part. */
+  resumeRecordings(events: SchedEvent[], from: number, at: number): void {
+    // A loop can be turned on after the recording started. Cut its previous pass at the wrap.
+    for (const p of this.active) {
+      if (p.recording && p.end > at) {
+        p.voice.kill(at);
+        p.end = at;
+      }
+    }
+    for (const ev of events) {
+      if (ev.t >= from) break;
+      if (ev.end <= from) continue;
+      const sample = ev.track.instrument === 'sampler' && ev.track.sampler?.mode === 'pitch';
+      const matched = ev.note.tone && ev.track.toneMatch?.preset === ev.track.instrument;
+      if (sample || matched) this.play(ev.track, ev.note.pitch, ev.note.vel, at, ev.end - from, undefined, false, from - ev.t, ev.note.tone);
+    }
+  }
+
   /** Schedule one event at absolute context time `at`, for `dur` seconds. */
   /** `live`: a key or pad played by hand (or a preview), which must not disturb queued ducking. */
-  play(track: Track, pitch: number, vel: number, at: number, dur: number | null, glideFrom?: number, live = false): Voice | null {
+  play(track: Track, pitch: number, vel: number, at: number, dur: number | null, glideFrom?: number, live = false, elapsed = 0, tone?: Note['tone']): Voice | null {
     const ctx = this.graph.ctx;
     const bus = this.graph.bus(track);
     if (track.kind === 'drums') {
-      const buf = this.kits.get(track.instrument)?.get(pitch);
+      const model = track.drumMatch?.preset === track.instrument && track.drumMatch.voices[pitch];
+      const buf = model ? drumSound(model,ctx.sampleRate) : this.kits.get(track.instrument)?.get(pitch);
       if (!buf) return null;
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const g = ctx.createGain();
       g.gain.value = Math.pow(Math.max(0.05, vel), 1.2);
+      if (model && track.drumMatch) {
+        src.playbackRate.value = 2 ** ((track.drumMatch.tune ?? 0) / 12);
+        const decay = track.drumMatch.decay ?? 1;
+        if (decay < 1) g.gain.setTargetAtTime(0, at + 0.005, buf.duration * decay / (6 * (1-decay)));
+      }
       src.connect(g).connect(bus.input);
       src.start(at);
       // Ducking follows the song's kicks; a kick played by hand would cancel the dips queued ahead.
@@ -536,7 +564,7 @@ export class NoteScheduler {
           }
         },
       };
-      this.track(voice, at + buf.duration);
+      this.track(voice, at + buf.duration / src.playbackRate.value);
       return voice;
     }
     const tune = this.graph.tuning + (track.tune ?? 0) / 100;
@@ -544,14 +572,14 @@ export class NoteScheduler {
       const s = track.sampler;
       if (!s) return null;
       // Slices are keys, not pitches: tuning only bends the pitched mode.
-      const voice = playSampler(ctx, bus.input, s, { time: at, pitch: s.mode === 'pitch' ? pitch + tune : pitch, dur, vel }, this.graph.bpm);
+      const voice = playSampler(ctx, bus.input, s, { time: at, pitch: s.mode === 'pitch' ? pitch + tune : pitch, dur, vel }, this.graph.bpm, elapsed);
       if (!voice) return null;
       if (s.mode !== 'pitch') {
         const prev = this.chops.get(track.id);
         if (prev && prev.t < at) prev.voice.kill(at);
         this.chops.set(track.id, { voice, t: at });
       }
-      this.track(voice, dur === null ? Infinity : at + dur + 4);
+      this.track(voice, dur === null ? Infinity : at + dur + 4, !live && s.mode === 'pitch');
       return voice;
     }
     if (track.instrument === 'soundfont') {
@@ -566,17 +594,22 @@ export class NoteScheduler {
     }
     const inst = instrumentFor(track.instrument);
     const from = glideFrom === undefined ? undefined : glideFrom + tune;
+    const match = track.toneMatch?.preset === track.instrument ? track.toneMatch : undefined;
+    const args = { time: at, pitch: pitch + tune, dur, vel, glideFrom: from };
+    const build = (out: AudioNode) => match
+      ? matchedVoice(ctx, out, inst, args, match, tone, elapsed)
+      : inst.build(ctx, out, args);
     const tail = track.release ?? 0;
     if (tail <= 0) {
-      const voice = inst.build(ctx, bus.input, { time: at, pitch: pitch + tune, dur, vel, glideFrom: from });
-      this.track(voice, dur === null ? Infinity : at + dur + 4);
+      const voice = build(bus.input);
+      this.track(voice, dur === null ? Infinity : at + dur + 4, !live && !!match);
       return voice;
     }
     // A shorter tail than the instrument's own: fade the note out on a gain of its own once it ends
     // (about -43 dB after `tail` seconds).
     const cut = ctx.createGain();
     cut.connect(bus.input);
-    const inner = inst.build(ctx, cut, { time: at, pitch: pitch + tune, dur, vel, glideFrom: from });
+    const inner = build(cut);
     let faded = false;
     const fade = (t: number) => {
       if (faded) return;
@@ -591,12 +624,12 @@ export class NoteScheduler {
       },
       kill: (t) => inner.kill(t),
     };
-    this.track(voice, dur === null ? Infinity : at + dur + 4);
+    this.track(voice, dur === null ? Infinity : at + dur + 4, !live && !!match);
     return voice;
   }
 
-  private track(voice: Voice, end: number): void {
-    this.active.push({ voice, end });
+  private track(voice: Voice, end: number, recording = false): void {
+    this.active.push({ voice, end, recording });
     if (this.active.length > 256) {
       const now = this.graph.ctx.currentTime;
       this.active = this.active.filter((p) => p.end > now);

@@ -28,11 +28,15 @@ export function ltas(buf: AudioBuffer, from: number, to: number): number[] {
   for (let s = Math.max(0, Math.floor(from * sr)); s + N <= Math.min(buf.length, to * sr); s += N / 2) {
     for (let i = 0; i < N; i++) {
       const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1));
-      re[i] = ((d0[s + i] + d1[s + i]) / 2) * w;
-      im[i] = 0;
+      re[i] = d0[s + i] * w;
+      im[i] = d1[s + i] * w;
     }
     fft(re, im);
-    for (let k = 0; k <= N / 2; k++) acc[k] += re[k] * re[k] + im[k] * im[k];
+    // Average the two channel powers, including wide sounds which cancel in mono.
+    for (let k = 0; k <= N / 2; k++) {
+      const j = (N - k) % N;
+      acc[k] += (re[k] ** 2 + im[k] ** 2 + re[j] ** 2 + im[j] ** 2) / 4;
+    }
     frames++;
   }
   return TONE_BANDS.map((_, b) => {
