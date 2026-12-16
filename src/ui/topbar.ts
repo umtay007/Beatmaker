@@ -1,5 +1,10 @@
 import { showLyrics } from './lyricsui';
+import { desktop } from './desktop';
 import { showRemake } from './remakeui';
+import { showDecks } from './decks';
+import { showVocalEngineer } from './vocalengineer';
+import { showSpotify } from './spotifyui';
+import { showBeatFinder } from './beatfinder';
 import { showRemix } from './studio';
 import { showBuildSong } from './formui';
 import { showProducer } from './producerui';
@@ -7,6 +12,7 @@ import { showAsk } from './askui';
 import { showCritique } from './critiqueui';
 import { autoMix } from '../audio/automix';
 import { showVst } from './vst';
+import { showStudioRemake } from './studioremakeui';
 import type { AudioEngine } from '../audio/engine';
 import { GENRES } from '../beats/generator';
 import type { Store } from '../core/store';
@@ -178,12 +184,18 @@ export class TopBar {
       '-',
       { label: 'Import MIDI…', icon: 'upload', action: () => a.pickAndOpen('.mid,.midi,audio/midi') },
       { label: 'Load reference audio…', icon: 'wave', action: () => a.pickAndOpen('') },
-      { label: 'Remake a song automatically…', icon: 'sparkle', action: () => showRemake(this.store, this.engine, a, () => this.ab.open()) },
+      { label: 'Two-deck stem mixer…', icon: 'sparkle', action: () => void showDecks() },
+      ...(desktop() ? [{ label: 'Spotify…', icon: 'sparkle', action: () => void showSpotify() }] : []),
+      ...(desktop() ? [{ label: 'Find a beat…', icon: 'sparkle', action: () => showBeatFinder() }] : []),
+      { label: 'Vocal engineer…', icon: 'sparkle', action: () => showVocalEngineer(this.store, a.palette()) },
+      { label: 'Remake a song automatically…', icon: 'sparkle', action: () => void showRemake(this.store, this.engine, a, () => this.ab.open()) },
       { label: 'Voice memo → song…', icon: 'mic', hint: 'five versions', action: () => showProducer(this.store, this.engine, a.palette()) },
       { label: 'Build full song…', icon: 'sparkle', hint: 'intro, hooks, switches', action: () => showBuildSong(this.store) },
       { label: 'Ask the producer…', icon: 'sparkle', hint: '“808 louder”', action: () => showAsk(this.store) },
       { label: 'Auto mix', icon: 'sliders', hint: 'set the faders', action: () => void this.autoMix() },
       { label: 'Critique my song…', icon: 'wave', hint: 'weak spots + fixes', action: () => showCritique(this.store) },
+      ...(desktop() ? [{ label: 'Remake songs and export everything…', icon: 'sparkle', hint: 'no clicks after', action: () => void desktop()!.chooseSongs() }] : []),
+      { label: 'Remake a song: studio engine…', icon: 'sparkle', action: () => showStudioRemake(this.store, this.engine, a, () => this.ab.open()) },
       { label: 'Remix studio…', icon: 'sparkle', action: () => showRemix(this.store,this.engine) },
       { label: 'VST3 on selected track…', icon: 'sliders', action: () => showVst(this.store,this.engine) },
       { label: 'Load drum pack…', icon: 'drum', hint: 'any sample pack', action: () => a.loadDrumPack() },

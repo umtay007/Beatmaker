@@ -27,17 +27,23 @@ export interface PartOptions {
   lag?: number;
   /** Grid for chord starts (chords rarely change on off-16ths; pads are heard late). */
   chordGrid?: number;
+  /**
+   * The notes are one dense, polyphonic stem (a pad loop with a lead on top) rather than a few lines:
+   * keep every note. Octave doublings are real there, a melody note keeps its length, and a hit's
+   * chord is not cut to five notes. (Dropping the doublings alone cost Walk's pitch match 21 points.)
+   */
+  dense?: boolean;
 }
 
 /** Mono line: sort by start, keep one note per start (by `pick`), and cut each off at the next. */
-function monophonic(notes: Note[], pick: (a: Note, b: Note) => Note): Note[] {
+function monophonic(notes: Note[], pick: (a: Note, b: Note) => Note, cut = true): Note[] {
   const byStart = new Map<number, Note>();
   for (const n of notes) {
     const cur = byStart.get(n.start);
     byStart.set(n.start, cur ? pick(cur, n) : n);
   }
   const line = [...byStart.values()].sort((a, b) => a.start - b.start);
-  for (let i = 0; i + 1 < line.length; i++) line[i].dur = Math.max(1, Math.min(line[i].dur, line[i + 1].start - line[i].start));
+  if (cut) for (let i = 0; i + 1 < line.length; i++) line[i].dur = Math.max(1, Math.min(line[i].dur, line[i + 1].start - line[i].start));
   return line;
 }
 
@@ -69,7 +75,7 @@ export function splitParts(raw: PitchNote[], tl: Timeline, o: PartOptions): Part
   // One note heard in two octaves at once (a sub's fundamental and its harmonic): keep the stronger.
   const drop = new Set<Note>();
   let lo = 0;
-  for (const n of all) {
+  for (const n of o.dense ? [] : all) {
     if (n.pitch >= 55) continue;
     while (all[lo].start < n.start - grid) lo++;
     for (let i = lo; i < all.length && all[i].start <= n.start + grid; i++) {
@@ -120,12 +126,12 @@ export function splitParts(raw: PitchNote[], tl: Timeline, o: PartOptions): Part
     if (others.some((m) => m.pitch > n.pitch + 2 && m.start < n.start && !struck.includes(m) && m.dur <= n.dur)) continue;
     melodySet.add(n);
   }
-  const melody = monophonic([...melodySet], (a, b) => (a.pitch >= b.pitch ? a : b));
+  const melody = monophonic([...melodySet], (a, b) => (a.pitch >= b.pitch ? a : b), !o.dense);
   const inMelody = new Set(melody);
   const byStart = new Map<number, Note[]>();
   for (const n of rest) if (!inMelody.has(n) && n.pitch >= 40) byStart.set(n.start, [...(byStart.get(n.start) ?? []), n]);
   const chords: Note[] = [];
-  for (const group of byStart.values()) chords.push(...group.sort((a, b) => b.vel - a.vel).slice(0, 5));
+  for (const group of byStart.values()) chords.push(...group.sort((a, b) => b.vel - a.vel).slice(0, o.dense ? 12 : 5));
   const cg = o.chordGrid ?? grid;
   if (cg !== grid) {
     // Snap chord starts to the coarser grid (keeping their ends), one note per key per step.
@@ -144,7 +150,68 @@ export function splitParts(raw: PitchNote[], tl: Timeline, o: PartOptions): Part
   return { bass: withIds(bass), chords: withIds(chords), melody: withIds(melody) };
 }
 
+/**
+ * Held notes the transcriber chopped into pieces: the same key restruck within `mergeGap` ticks of
+ * the last piece's end is one note, and a note then holds on into a gap of up to `fillGap` ticks
+ * before whatever comes next. (Half of a pad or lead line's "notes" are the restarts of a note
+ * that never stopped; played as separate plucks they sound like repeating notes.)
+ */
+export function holdNotes(notes: Note[], mergeGap: number, fillGap: number): Note[] {
+  const byKey = new Map<number, Note[]>();
+  for (const n of [...notes].sort((a, b) => a.start - b.start)) byKey.set(n.pitch, [...(byKey.get(n.pitch) ?? []), n]);
+  const merged: Note[] = [];
+  for (const list of byKey.values()) {
+    let cur: Note | null = null;
+    for (const n of list) {
+      if (cur && n.start - (cur.start + cur.dur) <= mergeGap) {
+        cur.dur = Math.max(cur.start + cur.dur, n.start + n.dur) - cur.start;
+        cur.vel = Math.max(cur.vel, n.vel);
+      } else {
+        if (cur) merged.push(cur);
+        cur = { ...n };
+      }
+    }
+    if (cur) merged.push(cur);
+  }
+  merged.sort((a, b) => a.start - b.start || a.pitch - b.pitch);
+  const starts = [...new Set(merged.map((n) => n.start))];
+  for (const n of merged) {
+    const end = n.start + n.dur;
+    const next = starts.find((s) => s > n.start && s >= end);
+    if (next !== undefined && next - end <= fillGap) n.dur = next - n.start;
+  }
+  return merged;
+}
+
 /** Drum notes from the grid detector's hits. `ticks[i]` is the tick of step i. */
+/**
+ * Notes from drum hits found off the grid: each goes to the nearest 16th, 8th-triplet, 32nd or 16th-triplet
+ * line, the plainer lines winning a close call. `tickOf` turns a hit's time into ticks.
+ */
+export function onsetNotes(onsets: { time: number; voice: 'kick' | 'snare' | 'hat'; open: boolean; vel: number }[], tickOf: (sec: number) => number): Note[] {
+  // [line spacing in ticks, ticks of handicap]: at PPQ 96 a 16th is 24, an 8th triplet 32, a 32nd 12, a 16th triplet 16
+  const LINES = [[STEP, 0], [(STEP * 4) / 3, 2], [STEP / 2, 4], [(STEP * 2) / 3, 4]];
+  const seen = new Set<string>();
+  const out: Note[] = [];
+  for (const o of onsets) {
+    const t = tickOf(o.time);
+    let start = 0;
+    let best = Infinity;
+    for (const [gap, handicap] of LINES) {
+      const at = Math.round(t / gap) * gap;
+      if (Math.abs(at - t) + handicap < best) {
+        best = Math.abs(at - t) + handicap;
+        start = at;
+      }
+    }
+    const pitch = o.voice === 'kick' ? 36 : o.voice === 'snare' ? 38 : o.open ? 46 : 42;
+    if (start < 0 || seen.has(pitch + ':' + start)) continue;
+    seen.add(pitch + ':' + start);
+    out.push({ id: newNoteId(), pitch, start, dur: STEP / 2, vel: o.vel });
+  }
+  return out;
+}
+
 export function drumNotes(steps: DrumStep[], ticks: number[]): Note[] {
   const out: Note[] = [];
   const add = (pitch: number, i: number, vel: number) => out.push({ id: newNoteId(), pitch, start: ticks[i], dur: STEP, vel });

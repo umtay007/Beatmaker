@@ -596,6 +596,44 @@ for (const def of SAMPLED) {
   });
 }
 
+// A sound measured from a recording (the track carries it: see FittedSound): its overtones as one wave, a note's
+// level drawn from its envelope curve, and where the recording beats, three voices a little apart in pitch: one
+// left, one right, one in the middle (off-centre in pitch, so the beating does not pulse evenly). Without a
+// fitted sound on the track, a plain tone.
+INSTRUMENTS.push({
+  id: 'fitted',
+  label: 'Fitted to the song',
+  group: 'Sampler',
+  octave: 4,
+  build(ctx, out, a) {
+    const f = a.fitted ?? { harmonics: [1, 0.3, 0.15], envelope: [1, 0.8, 0.7], step: 0.05 };
+    const v = new VoiceKit(ctx, out, a, 0.05);
+    const shape = wave(ctx, 'fitted:' + f.harmonics.join(), [0, ...f.harmonics]);
+    // (No initial .value: that adds an event at the current time, which would overlap the curve of a note scheduled late.)
+    const amp = ctx.createGain();
+    const n = a.dur === null ? f.envelope.length : Math.min(f.envelope.length, Math.max(1, Math.round(a.dur / f.step)));
+    const curve = new Float32Array(n + 1);
+    for (let i = 0; i < n; i++) curve[i + 1] = f.envelope[i] * a.vel;
+    amp.gain.setValueCurveAtTime(curve, a.time, n * f.step);
+    if (f.unison) {
+      // (three oscillators into a two-channel merger: a panner per voice made a song render several times slower)
+      const sides = ctx.createChannelMerger(2);
+      v.osc('sine', 1, -0.5 * f.unison, shape).connect(sides, 0, 0);
+      v.osc('sine', 1, 0.5 * f.unison, shape).connect(sides, 0, 1);
+      const middle = v.gain(0.7);
+      v.osc('sine', 1, 0.12 * f.unison, shape).connect(middle);
+      middle.connect(sides, 0, 0);
+      middle.connect(sides, 0, 1);
+      sides.connect(amp);
+      amp.connect(v.gain(0.2)).connect(v.rel);
+    } else {
+      v.osc('sine', 1, 0, shape).connect(amp);
+      amp.connect(v.gain(0.3)).connect(v.rel);
+    }
+    return v.finish();
+  },
+});
+
 // A soundfont the user loaded (see userfonts.ts; the scheduler handles it directly).
 INSTRUMENTS.push({ id: 'soundfont', label: 'Soundfont (SF2 / SFZ)…', group: 'Sampler', octave: 4, build: () => ({ release: () => {}, kill: () => {} }) });
 

@@ -309,6 +309,95 @@ Open `/tests/studio.html` on the local server to check the sampler, remix and co
   projects as `.json`. A project that uses your own sounds (drum packs, sampler sounds) saves as a
   `.zip` with those sounds inside, so it opens with them in any browser.
 
+## Desktop app (Windows)
+
+`Beatmaker-<version>-portable.exe` is the same app as a program of its own: no install, no browser.
+Windows may warn the first time because the program isn't code-signed: click **More info → Run
+anyway**.
+
+- **Drag songs onto Beatmaker.exe** (or use **File → Remake songs and export everything…**). Each
+  is remade with nothing to click, and a folder named `<song> - Beatmaker` appears next to it with
+  the music video (`.mp4`), an `.mp3` of the remake, MIDI (`-midi.zip`: a file per track and the
+  whole song), the project (`.beatmaker.zip`, to open and change anything) and a report of what it
+  found. The folder opens when it's done. It is the instrumental: no vocals and no lyrics unless
+  you ask (`--vocals`, `--lyrics`).
+- Each part follows the original's loudness bar by bar (a volume lane per track), so a pad that
+  enters for the hook or drums that thin out in a break do the same in the remake, and a drum kit
+  built from your own samples has its voices balanced against the original's drum part. Last, the
+  finished mix (reverb and master chain on) is checked in the bars where only the chords and melody
+  play, an intro or a breakdown, and their EQ and volume are set so they sound and are as loud as the original's.
+- It separates the parts, tries a shortlist of mostly recorded instruments for each part (trying
+  every one lets synth pads beat the strings they sound like), and settles close calls by
+  comparing over three parts of the song. The chords and melody share one stem, so their sounds
+  are settled together by how the pair matches it: by how their notes start, by ear, and last by
+  the score of the whole part against its stem (a sustained choir keeps a pad's harmonics where a
+  plucked piano does not). That stem is transcribed as one dense, polyphonic part: every note is
+  kept, octave doublings included, and the lead's notes play on the chords' track with the same
+  sound (one sound for the whole blended stem matches it best). A VST sound has to hold up on that score too before it replaces
+  a built-in one.
+- The report ends by **comparing the remake with the original**, part by part: the separated
+  drums, bass and melodic parts against the remake's matching tracks, scored 0-100 on whether the
+  hits land together, the pitches agree, the loudness rises and falls alike and the tone is alike,
+  with the weakest bars and where the EQ is off. It is a measure to improve against, not a claim
+  of an exact copy.
+- Every download (instrument recordings, the separation, note and speech models, libraries) goes
+  through a cache on disk with retries, so a dropped connection can't swap a recording for a synth
+  stand-in, and the same song gives the same result every time. After the first song it works
+  offline. The first song downloads about 600 MB (the models and recordings); later ones start
+  straight away.
+- It uses every CPU core and, where there is one, the graphics card (WebGPU) for separation, and
+  a larger speech model for the lyrics (Whisper small rather than base).
+- From a command prompt: `Beatmaker.exe song.mp3 [more songs…] [--out <folder>]
+  [--all-instruments] [--lyrics] [--vocals] [--kits <folder>] [--no-vst] [--no-video] [--no-tidy]
+  [--stems] [--hidden] [--original-stems[=drums,bass,other]]
+  [--quick] [--quit]`
+  (`--stems` also saves the separated parts as WAVs, `--quick` stops after the analysis and the
+  comparison, with nothing exported, `--hidden` shows no window while it works, `--quit`
+  closes it when done).
+- The video is recorded at a steady 30 frames a second even with the window minimized or covered.
+- **`--original-stems[=drums,bass,other]`: not a remake.** Plays the chosen parts (all three when no list
+  is given) from the original recording's own separated stems instead of synthesizing them, with the
+  master chain left flat. Such a part scores about 100 in the comparison because it is compared with
+  the stem it is made of, so the number says nothing about remake accuracy; the report says so. Off by
+  default: a normal run is a real remake (Walk scores about 71 of 100, and the same song compared
+  with itself, one pass of its loop against another, scores 90-98, which is why a remake with other
+  sounds cannot reach 90).
+  With voice removal set up (--sep), the drums and chords of such a run also have the voice's bleed cleaned
+  out: loop against loop (what a loop's repeats share), then bins where the vocals are loud turned down
+  (about 9 dB at most). On Walk that took a slight buzz in both stems down to nothing audible.
+- **Your own VST instruments.** Pick a sound once for the melody:
+  `Beatmaker.exe --pick-sound melody --plugin "C:\path\Analog Lab V.vst3"`. The plugin's own window
+  opens: choose a sound and close it, and the sound is played at every pitch and saved as samples in
+  `%APPDATA%\Beatmaker\vst` (plugins don't remember a sound chosen in their window, so it is captured
+  as audio right away). From then on every remake plays its chords and melody (usually one instrument) with
+  those samples. The report says how the attacks of its notes compare with the original's, and a
+  sound whose attacks run against the original's is left out. Needs Python with `pedalboard` for picking (the app installs it with pip
+  if it's missing; set `BEATMAKER_PYTHON` to use a particular Python).
+- **Taking the voice out first** (optional, `--sep <folder>`, remembered). Splitting a whole song with
+  Demucs leaves the singer's consonants in the drums and breaths in the chords. With this set, a
+  stronger model (BS-Roformer, through the `audio-separator` Python package in `<folder>`'s own `venv`,
+  model files in `<folder>models`) takes the voice out first, and the instrumental is what Demucs then
+  splits into drums, bass and melody; the vocals stem is the stronger model's own. It adds about two
+  minutes a song and is cached per song in `%APPDATA%Beatmakerdevocal`. Without it the song is split
+  as before.
+- **A second transcription, YourMT3+** (optional, `--ymt3 <folder>`, remembered). Basic Pitch folds
+  a struck piano into the held pad line it hears under it; YourMT3+ (a multi-instrument model that
+  labels each note's instrument) finds it. Its notes are grouped by instrument family and a group
+  is kept only if the original's spectrum really does rise at those notes (a piano does; a string
+  ensemble heard as notes does not); each kept group is played by a matching built-in instrument on
+  a track of its own. It needs a folder with `code/` (the [mimbres/YourMT3](https://huggingface.co/spaces/mimbres/YourMT3)
+  Space with its `YPTF.MoE+Multi (noPS)` checkpoint) and `venv/` (Python 3.10 with PyTorch,
+  `lightning`, `transformers==4.45.1`, `numpy==1.26.4`, `librosa`, `einops`, `mido`); a song takes
+  about three minutes on a free graphics card.
+- **Your own drum samples.** `Beatmaker.exe --kits "D:\Drum kits"` (remembered after the first time)
+  makes each remake try every kick, snare, hat and clap in that folder (unpack the zips first;
+  files over about a megabyte are taken for loops) on the song's own hits, compare each with the
+  original's drum part and put the best of each into one kit, saved with the project. The kit is
+  used only if the drums then match the original better than the best built-in kit.
+
+Build it with `cd desktop && npm install && npm run dist:win` (`dist:linux` for Linux). The
+desktop shell is `desktop/main.cjs`; the page is the web app built into `desktop/app`.
+
 ## Getting started
 
 For the closest instrumental to a recording, use **File → Remake a song automatically… →

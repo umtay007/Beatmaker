@@ -28,6 +28,8 @@ export interface KitSamples {
   files: Record<number, string>;
   /** Level per voice after peak normalization (1 = full). */
   levels?: Record<number, number>;
+  /** Seconds a voice's hits take to fall 20 dB in the song being remade: a recording that rings longer is faded to match. */
+  falls?: Record<number, number>;
 }
 
 export type KitGroup = 'Synthesized' | 'Recorded' | 'Your packs';
@@ -335,7 +337,7 @@ function renderVoice(ctx: OfflineAudioContext, p: DrumP): void {
       hp.frequency.value = p.hp;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = p.lp;
+      lp.frequency.value = Math.min(p.lp, ctx.sampleRate / 2);
       const ng = ctx.createGain();
       decayEnv(ng.gain, t, p.noise * 0.75, p.noiseDecay);
       n.connect(hp).connect(lp).connect(ng).connect(out);
@@ -405,7 +407,7 @@ function renderVoice(ctx: OfflineAudioContext, p: DrumP): void {
       n.stop(t + p.decay + 0.1);
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = p.bp;
+      bp.frequency.value = Math.min(p.bp, ctx.sampleRate / 2);
       bp.Q.value = 0.8;
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
@@ -479,7 +481,7 @@ function renderVoice(ctx: OfflineAudioContext, p: DrumP): void {
       const n = noise(ctx);
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = p.bp;
+      bp.frequency.value = Math.min(p.bp, ctx.sampleRate / 2);
       bp.Q.value = 1.2;
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
@@ -594,6 +596,36 @@ async function decodeHit(data: ArrayBuffer, sampleRate: number): Promise<AudioBu
   return out;
 }
 
+/** Seconds a hit takes to fall 20 dB from its loudest point (4 ms steps), or the length of `d` if it never does. */
+export function fallTime(d: Float32Array, sampleRate: number): number {
+  const k = Math.max(1, Math.round(0.004 * sampleRate));
+  const env: number[] = [];
+  for (let i = 0; i + k <= d.length; i += k) {
+    let m = 0;
+    for (let j = i; j < i + k; j++) m = Math.max(m, Math.abs(d[j]));
+    env.push(m);
+  }
+  const peak = env.indexOf(Math.max(...env, 0));
+  for (let i = peak; i < env.length; i++) if (env[i] < env[peak] * 0.1) return ((i - peak) * k) / sampleRate;
+  return d.length / sampleRate;
+}
+
+/** Fade a recording that rings longer than `fall` (seconds to fall 20 dB) so that it dies away as fast. */
+function shorten(buf: AudioBuffer, fall: number | undefined): void {
+  if (!fall) return;
+  const sr = buf.sampleRate;
+  const own = fallTime(buf.getChannelData(0), sr);
+  if (own <= fall * 1.2) return;
+  // dB per second to add to the recording's own decay, from its loudest point on
+  const extra = 20 / fall - 20 / own;
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    let peak = 0;
+    for (let i = 1; i < d.length; i++) if (Math.abs(d[i]) > Math.abs(d[peak])) peak = i;
+    for (let i = peak; i < d.length; i++) d[i] *= Math.pow(10, (-extra * (i - peak)) / sr / 20);
+  }
+}
+
 const kitCache = new Map<string, Promise<Map<number, AudioBuffer>>>();
 /** Kits loaded while some recordings failed (offline): retried after a while. */
 const incomplete = new Map<string, number>();
@@ -622,6 +654,7 @@ export function loadKit(id: string, sampleRate: number): Promise<Map<number, Aud
           if (file) {
             try {
               const buf = await decodeHit(await def.samples!.fetch(file), sampleRate);
+              shorten(buf, def.samples!.falls?.[Number(pitch)]);
               postProcess(buf, def, def.samples!.levels?.[Number(pitch)] ?? 1, true);
               out.set(Number(pitch), buf);
               return;

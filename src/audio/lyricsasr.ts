@@ -6,11 +6,21 @@
  * a long instrumental, it makes words up. The words come back with their times, are grouped into
  * lines at the pauses, or are matched against lines you typed to time those instead.
  */
+import { cdn, sameOriginCdn } from '../core/cdn';
 import type { TimedText } from '../core/lyrics';
 
-const LIB_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.0/dist/transformers.min.js';
-const MODEL = 'onnx-community/whisper-base_timestamped';
-const REVISION = '608c49e61301901684bc36cac8f74b95ff6b5a8e';
+const LIB_PATH = '@huggingface/transformers@4.3.0/dist/transformers.min.js';
+/** Whisper sizes (8-bit): base is about 80 MB, small about 250 MB and noticeably better on singing. */
+const MODELS = {
+  base: { id: 'onnx-community/whisper-base_timestamped', revision: '608c49e61301901684bc36cac8f74b95ff6b5a8e' },
+  small: { id: 'onnx-community/whisper-small_timestamped', revision: '65caa70f294b46e1c33ff820aae6b16d048ab818' },
+};
+export type WhisperSize = keyof typeof MODELS;
+
+/** The size to use here: small where it can run on every core (the desktop app), base in a browser. */
+export function defaultWhisper(): WhisperSize {
+  return sameOriginCdn() ? 'small' : 'base';
+}
 /** transformers.js keeps its downloads in this Cache Storage cache. */
 const CACHE_NAME = 'transformers-cache';
 const SR = 16000;
@@ -25,6 +35,8 @@ export interface Word {
 export interface LyricsOptions {
   onProgress?: (message: string, fraction: number) => void;
   signal?: AbortSignal;
+  /** Model size (default: defaultWhisper()). */
+  size?: WhisperSize;
   /** Language code ('en', 'es'…); English by default. */
   language?: string;
   /** Bar starts (seconds of the recording): lines break at bar lines where the singing doesn't pause. */
@@ -33,6 +45,9 @@ export interface LyricsOptions {
 
 interface Job {
   libUrl: string;
+  /** Where ONNX Runtime's files load from (the CDN, or the desktop app's own origin). */
+  cdn: string;
+  sameOrigin: boolean;
   model: string;
   revision: string;
   language: string | null;
@@ -152,11 +167,14 @@ function workerMain(importModule: (url: string) => Promise<unknown>): void {
       const ortEnv = T.env.backends?.onnx;
       const v = ortEnv?.versions?.web;
       if (v && ortEnv.wasm && !ortEnv.wasm.wasmBinary) {
-        const base = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${v}/dist/ort-wasm-simd-threaded.asyncify`;
+        const base = `${job.cdn}onnxruntime-web@${v}/dist/ort-wasm-simd-threaded.asyncify`;
         const [glue, wasm] = await Promise.all([fetchOk(base + '.mjs').then((r) => r.text()), fetchOk(base + '.wasm').then((r) => r.arrayBuffer())]);
-        ortEnv.wasm.wasmPaths = { mjs: URL.createObjectURL(new Blob([glue], { type: 'text/javascript' })) };
+        // Same-origin (the desktop app), its own URL: ONNX Runtime finds its files beside it and
+        // can start threads. From the CDN, a blob of what was just downloaded (with retries).
+        ortEnv.wasm.wasmPaths = { mjs: job.sameOrigin ? base + '.mjs' : URL.createObjectURL(new Blob([glue], { type: 'text/javascript' })) };
         ortEnv.wasm.wasmBinary = wasm;
-        ortEnv.wasm.numThreads = 1;
+        // Threads need SharedArrayBuffer, which only a cross-origin isolated page has (the desktop app is).
+        ortEnv.wasm.numThreads = crossOriginIsolated && job.sameOrigin ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
       }
       const key = `${job.model}@${job.revision}`;
       if (!pipe || pipeKey !== key) {
@@ -358,7 +376,7 @@ export async function transcribeLyrics(vocals: AudioBuffer, opts: LyricsOptions 
   const regions = voicedRegions(x);
   const wins = windows(regions, x);
   if (!wins.length) return { words: [], lines: [] };
-  const job = { libUrl: LIB_URL, model: MODEL, revision: REVISION, language: opts.language ?? null };
+  const job = { libUrl: cdn(LIB_PATH), cdn: cdn(''), sameOrigin: sameOriginCdn(), model: MODELS[opts.size ?? defaultWhisper()].id, revision: MODELS[opts.size ?? defaultWhisper()].revision, language: opts.language ?? null };
   const cut = (a: number, b: number) => ({ at: a, audio: x.slice(Math.floor(a * SR), Math.min(x.length, Math.ceil(b * SR))) });
   const raw = await listen(
     wins.map(([a, b]) => cut(a, b)),
@@ -567,7 +585,8 @@ export async function whisperCached(): Promise<boolean> {
   try {
     const cache = await caches.open(CACHE_NAME);
     const keys = await cache.keys();
-    return keys.some((k) => k.url.includes(MODEL) && k.url.includes('encoder_model'));
+    const id = MODELS[defaultWhisper()].id;
+    return keys.some((k) => k.url.includes(id) && k.url.includes('encoder_model'));
   } catch {
     return false;
   }

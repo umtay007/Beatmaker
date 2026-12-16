@@ -34,6 +34,17 @@ export interface DrumModel {
   sweep?: number[];
 }
 
+/** A sound fitted to a recording (instrument 'fitted'): its overtones, and how a note swells and fades. */
+export interface FittedSound {
+  /** Amplitude of each harmonic; the first is the fundamental. */
+  harmonics: number[];
+  /** A note's level from its start, one value every `step` seconds (it rises to the first from nothing, and holds the last). */
+  envelope: number[];
+  step: number;
+  /** Cents between the outermost of five slightly detuned voices, spread left to right (0 or absent: one voice). */
+  unison?: number;
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -75,6 +86,8 @@ export interface Track {
   sampler?: SamplerSettings;
   /** The user's soundfont a track plays (instrument 'soundfont'). */
   soundfont?: SoundfontSettings;
+  /** The sound of a track fitted to a recording (instrument 'fitted'). */
+  fitted?: FittedSound;
   /** Colour effects after the EQ (see TrackFx). */
   fx?: TrackFx;
   /** Automation lanes: breakpoints that move a setting over time (they override its fixed value). */

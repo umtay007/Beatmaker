@@ -1,5 +1,12 @@
 import './styles.css';
 import { AudioEngine } from './audio/engine';
+import { transcribeLyrics } from './audio/lyricsasr';
+import { separateStems } from './audio/separate';
+import { compareRemake, partScore } from './audio/compare';
+import { activations, extractNotes, toModelRate, transcribePitches } from './audio/transcribe';
+import { findInstrument, spectrogram, resampled, mono, clampFloor } from './audio/finder';
+import { renderSong } from './audio/render';
+import { ltas, TONE_BANDS, fitTone } from './audio/tonefit';
 import { restoreUserKits } from './audio/packs';
 import { onSampleStatus } from './audio/samples';
 import { demoSong } from './beats/templates';
@@ -16,6 +23,15 @@ import { SongOverview } from './ui/overview';
 import { droppedFiles, isAudioFile } from './ui/packs';
 import { TopBar } from './ui/topbar';
 import { TracksPanel } from './ui/tracks';
+import { desktop } from './ui/desktop';
+import { showRemake } from './ui/remakeui';
+import { showDecks } from './ui/decks';
+import { GENRES, generateSong } from './beats/generator';
+import { INSTRUMENTS } from './audio/instruments';
+import { KIT_BY_ID } from './audio/drums';
+import { showVocalEngineer } from './ui/vocalengineer';
+import { matchLocal, showSpotify } from './ui/spotifyui';
+import { fitsUse, licenceRecord, licenseTerms, showBeatFinder } from './ui/beatfinder';
 
 // ---------------------------------------------------------------------------------------------
 // State
@@ -240,5 +256,30 @@ function frame(): void {
 }
 requestAnimationFrame(frame);
 
+// ---------------------------------------------------------------------------------------------
+// Desktop app: songs dropped on the program (or picked in it) are remade and exported with no clicks.
+
+const app_ = desktop();
+if (app_) {
+  let current: { close(): void } | null = null;
+  app_.onJob((job) => {
+    void (async () => {
+      try {
+        const data = await app_.readFile(job.path);
+        current?.close();
+        current = showRemake(store, engine, actions, () => window.dispatchEvent(new Event('beatmaker:ab-open')), {
+          file: new File([data as BlobPart], job.name),
+          outDir: job.outDir,
+          options: job.options,
+          onDone: (r) => app_.jobDone(job.id, r),
+        });
+      } catch (e) {
+        app_.jobDone(job.id, { ok: false, files: [], error: (e as Error).message });
+      }
+    })();
+  });
+  app_.ready();
+}
+
 // Expose for debugging / automated tests.
-(window as unknown as Record<string, unknown>).beatmaker = { store, engine, player, actions, editor };
+(window as unknown as Record<string, unknown>).beatmaker = { generateSong, GENRES, INSTRUMENTS, KIT_BY_ID, showBeatFinder, licenseTerms, fitsUse, licenceRecord, showDecks, showSpotify, matchLocal, showVocalEngineer: () => showVocalEngineer(store, actions.palette()), store, engine, player, actions, editor, separateStems, transcribeLyrics, compareRemake, partScore, findInstrument, spectrogram, resampled, mono, clampFloor, renderSong, activations, extractNotes, toModelRate, transcribePitches, ltas, TONE_BANDS, fitTone };

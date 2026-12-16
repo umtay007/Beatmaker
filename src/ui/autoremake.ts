@@ -1,5 +1,5 @@
 /**
- * Remake a song automatically: analyse the reference, reconstruct its parts and match the mix.
+ * Remake a song automatically: everything a person (or Claude) would do by hand, in order.
  *
  * 1. Tempo, first beat, key and tuning; a fresh song on that grid.
  * 2. Optionally split the original into drums, bass, other and vocals (HTDemucs in the browser).
@@ -9,23 +9,32 @@
  * 6. Fit each track's EQ and level to its stem, then match the master to the original.
  */
 import { detectAudioKey } from '../audio/key';
-import { busiestStretch, finderCandidates, matchAcrossSong } from '../audio/finder';
-import { transcribePitches, drumGrid } from '../audio/transcribe';
-import { drumNotes, harmonicParts, splitParts } from '../audio/parts';
-import { rebuildHarmony } from '../audio/harmony';
-import { averageTone, matchHarmony } from '../audio/harmonymatch';
-import { stemBass, transcribeBass } from '../audio/bassline';
-import { beatSwitch, detectTempo } from '../audio/tempo';
+import { busiestStretch, busyStretches, finderCandidates, findInstrument } from '../audio/finder';
+import { transcribePitches, drumOnsets } from '../audio/transcribe';
+import { onsetNotes, holdNotes, splitParts } from '../audio/parts';
+import { transcribeBass } from '../audio/bassline';
+import { detectTempo } from '../audio/tempo';
+import { tempoMap } from '../audio/tempomap';
 import { detectSections } from '../audio/structure';
-import { fitStem } from '../audio/stemfit';
-import { sampleDrums, analyzeDrums } from '../audio/remakedrums';
+import { Attacks, compareRemake, describeComparison, partScore, type Role } from '../audio/compare';
+import { struckParts } from './ymt3parts';
+import { applyVstSounds } from './vstparts';
+import { fittedParts } from './fittedparts';
+import { buildKitFromLibrary, shapedKits } from './mykit';
+import { balancePads } from '../audio/balance';
+import { followLevels } from '../audio/follow';
+import { desktop } from './desktop';
+import { fitPartsTone, type TonePart } from '../audio/tonepass';
+import { earsAvailable, listen as hearAll, zscores } from './ears';
+import { mono, RATE, resampled } from '../audio/finder';
+import { encodeWav, renderSong } from '../audio/render';
 import { instrumentFor } from '../audio/instruments';
 import type { AudioEngine } from '../audio/engine';
 import type { Store } from '../core/store';
 import { tidyRepeats } from '../core/tidy';
 import { makeLoop } from '../core/loops';
 import { Timeline } from '../core/timing';
-import { BAR, MAX_BARS, newNoteId, newTrackId, PPQ, STEP, type Note, type Song, type Track } from '../core/types';
+import { BAR, cloneSong, DEFAULT_MASTER, MAX_BARS, newNoteId, newTrackId, STEP, type Note, type Song, type Track } from '../core/types';
 import type { Actions } from './actions';
 import { vocalTrack } from './vocaltrack';
 import { transcribeLyrics } from '../audio/lyricsasr';
@@ -45,12 +54,8 @@ export interface RemakeOptions {
   tidy: boolean;
   /** Write out the lyrics from the vocals, timed (needs the parts separated). */
   lyrics?: boolean;
-  /** Preserve these recordings as sampler tracks, muting the corresponding MIDI. */
-  sourceParts?: Exclude<StemName, 'vocals'>[];
-  sampleDrums?: boolean;
-  followLevels?: boolean;
-  /** Optional user-supplied tempo for half-time or ambiguous beats. */
-  bpm?: number;
+  /** Not a remake: these parts are the original recording's own separated stems (desktop `--original-stems`). */
+  originalStems?: ('drums' | 'bass' | 'other')[];
 }
 
 export interface RemakeContext {
@@ -62,8 +67,8 @@ export interface RemakeContext {
 
 /** The instruments tried per part unless every one is. */
 const SHORTLIST: Record<'chords' | 'melody', string[]> = {
-  chords: ['strings', 'pad', 'epiano', 'piano', 'organ', 'darkstrings', 'choir', 'supersaw', 'gstrings', 'gtremolo', 'goohs', 'gchoir', 'spiano', 'gepiano', 'sharp', 'selectric', 'sguitar', 'snylon', 'sorgan', 'sharmonium', 'shorn', 'gbrass', 'gpizz', 'gmarimba', 'gvibes', 'gmusicbox', 'gcelesta', 'sviolin', 'scello', 'sflute'],
-  melody: ['pluck', 'bell', 'sinelead', 'lead', 'flute', 'piano', 'epiano', 'spiano', 'gepiano', 'gmarimba', 'gvibes', 'gcelesta', 'gmusicbox', 'gglock', 'gbells', 'sxylo', 'sharp', 'selectric', 'snylon', 'sguitar', 'sflute', 'gpanflute', 'gocarina', 'gwhistle', 'sclarinet', 'goboe', 'strumpet', 'ssax', 'sviolin', 'gstrings', 'gchoir', 'goohs', 'gpizz'],
+  chords: ['gstrings', 'gtremolo', 'goohs', 'gchoir', 'spiano', 'gepiano', 'sharp', 'selectric', 'sguitar', 'snylon', 'sorgan', 'sharmonium', 'shorn', 'gbrass', 'gpizz', 'gmarimba', 'gvibes', 'gmusicbox', 'gcelesta', 'sviolin', 'scello', 'sflute'],
+  melody: ['spiano', 'gepiano', 'gmarimba', 'gvibes', 'gcelesta', 'gmusicbox', 'gglock', 'gbells', 'sxylo', 'sharp', 'selectric', 'snylon', 'sguitar', 'sflute', 'gpanflute', 'gocarina', 'gwhistle', 'sclarinet', 'goboe', 'strumpet', 'ssax', 'sviolin', 'gstrings', 'gchoir', 'goohs', 'gpizz'],
 };
 
 function aborted(signal: AbortSignal): void {
@@ -71,21 +76,6 @@ function aborted(signal: AbortSignal): void {
 }
 
 const pause = () => new Promise((r) => setTimeout(r, 20));
-
-export function separatedParts(engine: AudioEngine) {
-  const s = engine.stems;
-  return s?.drums && s.bass && s.other && s.vocals ? { drums: s.drums, bass: s.bass, other: s.other, vocals: s.vocals } : null;
-}
-
-/** Does the recording already contain music before its first strong beat? */
-function hasPickup(buf: AudioBuffer, beat: number) {
-  const end = Math.min(buf.length, Math.floor((beat - 0.012) * buf.sampleRate));
-  for (let c = 0; c < buf.numberOfChannels; c++) {
-    const x = buf.getChannelData(c);
-    for (let i = 0; i < end; i++) if (Math.abs(x[i]) > 0.006) return true;
-  }
-  return false;
-}
 
 export async function autoRemake(
   c: RemakeContext,
@@ -96,11 +86,9 @@ export async function autoRemake(
   const { store, engine, actions } = c;
   const buf = engine.backingBuffer;
   if (!buf) throw new Error('Load the original song first');
-  engine.stop();
-  engine.setAb('off');
   const report: string[] = [];
-  const ready = opts.separate ? separatedParts(engine) : null;
-  const weights = { grid: 3, separate: opts.separate && (c.separator || ready) ? 40 : 0, notes: 25, tidy: 2, lyrics: opts.lyrics && opts.separate && (c.separator || ready) ? 8 : 0, find: 20, tone: 5, mix: 5 };
+  const stemsWanted = opts.separate && !!c.separator;
+  const weights = { grid: 3, separate: opts.separate && c.separator ? 40 : 0, notes: 25, tidy: 2, lyrics: opts.lyrics && opts.separate && c.separator ? 8 : 0, find: 20, settle: stemsWanted ? 6 : 0, tone: 5, mix: 5 };
   const total = Object.values(weights).reduce((a, b) => a + b, 0);
   let done = 0;
   const phase = (key: keyof typeof weights, label: string) => {
@@ -113,15 +101,20 @@ export async function autoRemake(
   const grid = phase('grid', 'Finding the tempo, first beat and key…');
   grid(0);
   await pause();
-  const tempo = detectTempo(buf);
-  if (opts.bpm && opts.bpm >= 40 && opts.bpm <= 240) {
-    tempo.bpm = opts.bpm;
-    tempo.firstBeat %= 60 / tempo.bpm;
+  let tempo = detectTempo(buf);
+  // Where the beat tracker is set up (desktop, --sep), its beats give a tempo map: songs that change tempo (an
+  // intro at one speed, the beat at another) get every stretch on its own grid instead of one tempo for all.
+  let map: ReturnType<typeof tempoMap> = null;
+  const tracker = desktop();
+  if (tracker?.beatsRun && (await tracker.beatsReady())) {
+    try {
+      const r = await tracker.beatsRun(new Uint8Array(await encodeWav(buf).arrayBuffer()));
+      map = tempoMap(r.beats ?? [], r.downbeats ?? []);
+      if (map) tempo = { ...tempo, bpm: map.bpm, firstBeat: map.firstBeat };
+    } catch (e) {
+      console.warn('beat tracker failed', e);
+    }
   }
-  // A beat just before time zero often wraps to one full beat. Don't lose the opening hit.
-  const beat = 60 / tempo.bpm;
-  if (Math.abs(tempo.firstBeat - beat) < 0.04) tempo.firstBeat -= beat;
-  if (Math.abs(tempo.firstBeat) < 0.006) tempo.firstBeat = 0;
   const key = detectAudioKey(buf);
   const colors = actions.palette();
   const name = engine.backingName.replace(/\.[a-z0-9]+$/i, '') || 'Song';
@@ -129,7 +122,7 @@ export async function autoRemake(
     name: `${name} (remake)`,
     artist: '',
     bpm: tempo.bpm,
-    tempoChanges: [],
+    tempoChanges: map?.changes ?? [],
     swing: 0,
     bars: 4,
     key: key.key,
@@ -139,45 +132,55 @@ export async function autoRemake(
     loop: { enabled: false, start: 0, end: 4 * BAR },
     audioOffset: -Math.round(tempo.firstBeat * 1000) / 1000,
     synthsWithAudio: true,
-    referenceOnly: true,
   };
+  song.bars = Math.min(MAX_BARS, Math.max(4, Math.ceil(new Timeline(song).secToTick(buf.duration + song.audioOffset) / BAR)));
+  report.push(`${map && map.stretches.length > 1 ? 'The tempo changes: ' + map.stretches.map((x) => `${Math.round(x.bpm * 10) / 10} BPM from ${Math.floor(x.from / 60)}:${String(Math.floor(x.from % 60)).padStart(2, '0')}`).join(', ') : tempo.bpm + ' BPM'}, ${song.bars} bars${song.tuning ? `, tuned ${song.tuning > 0 ? '+' : ''}${song.tuning} cents` : ''}`);
   aborted(signal);
 
   // 2. Parts
   let stems: Record<StemName, AudioBuffer> | null = null;
   if (weights.separate) {
     const sep = phase('separate', 'Separating drums, bass, melody and vocals…');
-    try {
-      stems = ready ?? await c.separator!(buf, (f, msg) => sep(f, msg), signal);
-      aborted(signal);
-      if (engine.backingBuffer !== buf) throw new DOMException('Original changed', 'AbortError');
-      engine.stems = stems;
-      report.push('Separated the original into drums, bass, melody and vocals');
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') throw e;
-      report.push(`Couldn't separate the parts (${(e as Error).message}); worked from the full mix`);
+    // The voice comes out first where voice removal is set up (desktop, --sep), and only the chords come
+    // from the split of what is left: that stem repeats loop for loop more exactly (0.954 against 0.935 on
+    // Walk), while Demucs on the whole song is better for the drums (0.797 against 0.761) and the same for the
+    // bass. The vocals are then the stronger model's own.
+    let from = buf;
+    let voice: AudioBuffer | null = null;
+    const app = desktop();
+    if (app?.devocalReady && (await app.devocalReady())) {
+      sep(0, 'Taking the voice out first…');
+      try {
+        const r = await app.devocalRun(new Uint8Array(await encodeWav(buf).arrayBuffer()));
+        if (r.instrumental && r.vocals) {
+          const ctx = new OfflineAudioContext(2, 1, 44100);
+          const decode = (b: Uint8Array) => ctx.decodeAudioData(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer);
+          [from, voice] = await Promise.all([decode(r.instrumental), decode(r.vocals)]);
+          report.push('Took the voice out first (BS-Roformer) and took the chords and melody from the split of what was left; drums and bass from the split of the whole song');
+        } else report.push(`Taking the voice out first: not used (${r.error ?? 'nothing came back'})`);
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        report.push(`Taking the voice out first: not used (${(e as Error).message})`);
+      }
+    }
+    // Twice before giving up: everything after is much better with the parts apart.
+    for (let attempt = 1; attempt <= 2 && !stems; attempt++) {
+      try {
+        stems = await c.separator!(buf, (f, msg) => sep(f, msg), signal);
+        if (voice) {
+          const clean = from === buf ? stems : await c.separator!(from, (f, msg) => sep(f, msg), signal);
+          stems = { ...stems, other: clean.other, vocals: voice };
+        }
+        engine.stems = stems;
+        report.push('Separated the original into drums, bass, melody and vocals');
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        console.warn('Separation failed', e);
+        if (attempt === 2) report.push(`Warning: couldn't separate the parts (${(e as Error).message}), so it worked from the full mix: expect rougher notes and sounds`);
+      }
     }
   }
   aborted(signal);
-
-  const change = opts.bpm ? null : beatSwitch(buf, stems?.bass);
-  if (change) {
-    song.bpm = change.bpm;
-    song.audioOffset = -change.firstBeat;
-    song.tempoChanges = [{ tick: change.bars * BAR, bpm: change.next }];
-  }
-  if (hasPickup(buf, -song.audioOffset)) {
-    song.audioOffset += 60 / song.bpm;
-    for (const point of song.tempoChanges) point.tick += PPQ;
-    report.push('Kept the pickup before the first beat');
-  }
-  if (change) report.push(`Tempo changes to ${change.next} BPM at ${Math.round(new Timeline(song).rawTickToSec(song.tempoChanges[0].tick))} s`);
-  song.bars = Math.min(MAX_BARS, Math.max(4, Math.ceil(new Timeline(song).secToTick(buf.duration + song.audioOffset) / BAR)));
-  report.unshift(`${song.bpm} BPM, ${song.bars} bars${song.tuning ? `, tuned ${song.tuning > 0 ? '+' : ''}${song.tuning} cents` : ''}`);
-  const sources = new Set(stems ? opts.sourceParts : []);
-  if (!stems && (opts.sourceParts?.length || opts.keepVocals)) {
-    throw new Error('The requested original tracks need separation. Check the model download or turn those tracks off.');
-  }
 
   // 3. Notes
   const notesStep = phase('notes', 'Transcribing…');
@@ -188,63 +191,55 @@ export async function autoRemake(
   for (let t = 0; t < endTick; t += STEP) ticks.push(t);
   notesStep(0, 'Finding the drums…');
   await pause();
-  const kitModel = stems ? analyzeDrums(stems.drums,song) : undefined;
-  const drums = kitModel?.notes ?? drumNotes(drumGrid(buf, ticks.map((t) => tl.tickToSec(t) - off)), ticks);
-  if (stems) report.push('Drums: ' + drums.length + ' hits timed from the recording');
+  const drumsIn = stems?.drums ?? buf;
+  // hits found where they land, then put on the nearest line: 16ths alone lose triplet claps and hat rolls
+  const drums = onsetNotes(drumOnsets(drumsIn), (sec) => tl.secToTick(sec + off)).filter((n) => n.start <= ticks[ticks.length - 1]);
   const kicks = new Set<number>(drums.filter((n) => n.pitch === 36).map((n) => n.start));
   aborted(signal);
   let bass: Note[] = [];
   let chords: Note[] = [];
   let melody: Note[] = [];
-  const listen = (label: string, a: number, b: number) => (p: number) => {
-    aborted(signal);
-    notesStep(a + (b - a) * p, `${label} ${Math.round(p * 100)}%`);
-  };
+  const listen = (label: string, a: number, b: number) => (p: number) => notesStep(a + (b - a) * p, `${label} ${Math.round(p * 100)}%`);
   const stepTimes = ticks.map((t) => tl.tickToSec(t) - off);
   // The bass by its own tracker (note models hardly hear an 808); the model's reading if that finds little.
   notesStep(0.05, 'Following the bass…');
   await pause();
+  const tracked = await transcribeBass(stems?.bass ?? buf, { stepTimes, stepTicks: ticks, tuning: song.tuning, mix: !stems });
+  aborted(signal);
   if (stems) {
-    bass = await stemBass(stems.bass, tl, off, song.tuning, signal);
-    aborted(signal);
-    if (!bass.length) {
-      try {
-        const b = await transcribePitches(stems.bass, 0, stems.bass.duration, {}, listen('Listening to the bass…', 0.1, 0.4));
-        bass = splitParts(b.struck, tl, { offset: off }).bass;
-      } catch (e) {
-        aborted(signal);
-        report.push('Could not recover a bass line. ' + (e as Error).message);
-      }
+    if (tracked.length >= 8) bass = tracked;
+    else {
+      const b = await transcribePitches(stems.bass, 0, stems.bass.duration, {}, listen('Listening to the bass…', 0.1, 0.4));
+      bass = splitParts(b.struck, tl, { offset: off, kicks }).bass;
     }
     aborted(signal);
-    try {
-      const o = await transcribePitches(stems.other, 0, stems.other.duration,
-        { sustain: true, frame: 0.21, onset: 0.4, minNote: 0.05 }, listen('Listening to the melody and chords…', 0.4, 0.87))
-        .catch(e => {
-          aborted(signal);
-          report.push('Used spectral analysis alone because the pitch model failed. ' + e.message);
-          return { sustained: [], struck: [] };
-        });
-      notesStep(0.88, 'Checking chord tones, attacks and pitch movement…');
-      ({ chords, melody } = await rebuildHarmony(stems.other, song, o.sustained!, o.struck, signal));
-      if (!chords.length && !melody.length) ({ chords, melody } = harmonicParts(o.sustained!, o.struck, tl, off));
-      report.push(`Harmony: ${chords.length} chord notes and ${melody.length} lead notes`);
-    } catch (e) {
-      if (!sources.has('other') || signal.aborted) throw e;
-      report.push('Using the harmony recording without note backups. ' + (e as Error).message);
-    }
+    // (Frame threshold 0.2 rather than 0.3: a pad's quieter notes are real.)
+    const o = await transcribePitches(stems.other, 0, stems.other.duration, { onset: 0.6, frame: 0.2 }, listen('Listening to the melody and chords…', 0.4, 1));
+    const sp = splitParts(o.notes, tl, { offset: off, kicks, dense: true });
+    // The melodic stem's lowest line is the bottom of its chords (the bass has its own stem).
+    chords = [...sp.chords, ...sp.bass].sort((x, y) => x.start - y.start || x.pitch - y.pitch);
+    melody = sp.melody;
   } else {
-    const tracked = await transcribeBass(buf, { stepTimes, stepTicks: ticks, tuning: song.tuning, mix: true });
-    aborted(signal);
     const r = await transcribePitches(buf, 0, buf.duration, {}, listen('Listening for notes…', 0.1, 1));
     const sp = splitParts(r.notes, tl, { offset: off, kicks });
     // A sub-bass line the tracker follows is an 808 the model would mostly miss.
     const modelBass = splitParts(r.struck, tl, { offset: off, kicks }).bass;
     bass = tracked.length >= 8 && median(tracked.map((n) => n.pitch)) < 45 ? tracked : modelBass;
     chords = sp.chords;
-    // Preserve lower leads too. In a full mix they can include the singer.
-    melody = sp.melody;
-    report.push('Working from the full mix. Some lead notes may follow the vocals.');
+    // In the full mix, a "melody" in the voice's range is mostly the vocals transcribed: keep the
+    // lines above them (beat melodies usually sit up there).
+    melody = sp.melody.filter((n) => n.pitch >= 72);
+  }
+  // Chords and melody are held notes the transcriber chops into restarts: rejoin them.
+  if (stems) {
+    // The separated melodic stem is one blended texture (a pad with a lead on top), and one sound for
+    // all of it matches it best: a choir playing the lead too scored 59 of 100 on Walk, against 53 with a
+    // separate lead sound. So the lead's notes join the chords' track.
+    chords = holdNotes([...chords, ...melody], 4 * STEP, 4 * STEP);
+    melody = [];
+  } else {
+    chords = holdNotes(chords, 4 * STEP, 4 * STEP);
+    melody = holdNotes(melody, 4 * STEP, 4 * STEP);
   }
   aborted(signal);
 
@@ -261,26 +256,20 @@ export async function autoRemake(
   const loopsOf = new Map<string, { period: number; groups: number[][] }>();
   for (const p of parts) {
     const inRange = p.notes.filter((n) => n.start < endTick);
-    const keepTiming = stems && (p.role === 'drums' || p.role === 'bass' || inRange.some(n => n.tone));
-    if (opts.tidy && !keepTiming && inRange.length >= 8) {
-      const r = tidyRepeats(inRange, { bars: song.bars, alike: 0.72 });
-      p.notes = r.notes;
-      if (r.tidied) {
+    // Drums and bass repeat bar for bar (and score better tidied); the chords and melody of a song
+    // that is only loosely a loop lose notes and gain others when copied across it.
+    if (opts.tidy && (p.role === 'drums' || p.role === 'bass') && inRange.length >= 8) {
+      // drums on a fine grid (their hits sit on triplet and 32nd lines too)
+      const r = tidyRepeats(inRange, { bars: song.bars, unit: p.role === 'drums' ? 4 : undefined });
+      // A part that is not really a loop loses most of its notes to the consensus: leave it as heard.
+      const loose = r.notes.length < (p.role === 'drums' ? 0.9 : 0.7) * inRange.length;
+      p.notes = loose ? inRange : r.notes;
+      if (r.tidied && !loose) {
         report.push(`${p.name}: repeats tidied (a ${r.period}-bar loop, ${r.tidied} passes), and linked so editing one pass edits them all`);
         loopsOf.set(p.name, { period: r.period, groups: r.groups });
       }
     } else p.notes = inRange;
   }
-  let sampledKit: string | undefined;
-  const drumPart = parts[0];
-  if (stems && !sources.has('drums') && opts.sampleDrums && drumPart.notes.length) {
-    const kit = await sampleDrums(stems.drums, song, drumPart.notes, signal);
-    if (kit) {
-      sampledKit = drumPart.instrument = kit.id;
-      report.push('Built a playable kit from isolated drum hits (' + Object.keys(kit.files).length + ' sampled voices).');
-    }
-  }
-  const stemFor = (role: typeof parts[number]['role']) => role === 'chords' || role === 'melody' ? 'other' : role;
   song.tracks = parts
     .filter((p) => p.notes.length)
     .map((p, i) => ({
@@ -288,17 +277,32 @@ export async function autoRemake(
       name: p.name,
       kind: p.kind,
       instrument: p.instrument,
-      drumMatch: p.role === 'drums' && kitModel && !sampledKit ? { preset:p.instrument, voices:kitModel.models } : undefined,
       color: colors[i % colors.length],
       volume: 0.8,
       pan: 0,
-      reverb: p.role === 'drums' || p.role === 'bass' ? 0 : 0.12,
-      mute: sources.has(stemFor(p.role)),
+      reverb: p.role === 'drums' ? 0.05 : p.role === 'bass' ? 0 : 0.25,
+      mute: false,
       solo: false,
       visible: true,
       notes: p.notes.map((n) => ({ ...n, id: newNoteId() })),
     }));
-  const roleOf = new Map(song.tracks.map((t) => [t.id, parts.find((p) => p.name === t.name)!.role]));
+  const roleOf = new Map<string, Role>(song.tracks.map((t) => [t.id, parts.find((p) => p.name === t.name)!.role]));
+  // Struck or plucked parts YourMT3+ hears in the other stem (a piano the pad line swallows): a track each.
+  if (stems) {
+    try {
+      const found = await struckParts(song, stems.other, off);
+      report.push(...found.report);
+      for (const f of found.parts) {
+        const t: Track = { id: newTrackId(), name: f.name, kind: 'synth', instrument: f.instrument, color: colors[song.tracks.length % colors.length], volume: 0.7, pan: 0, reverb: 0.2, mute: false, solo: false, visible: true, notes: f.notes };
+        song.tracks.push(t);
+        roleOf.set(t.id, 'extra');
+      }
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('YourMT3+ failed', e);
+      report.push(`YourMT3+: not used (${(e as Error).message})`);
+    }
+  }
   // The tidied repeats become linked loops, one per group of alike passes.
   for (const t of song.tracks) {
     const l = loopsOf.get(t.name);
@@ -312,17 +316,10 @@ export async function autoRemake(
   }
   song.sections = detectSections({ song, mix: buf, offset: off, vocals: stems?.vocals, drums: stems?.drums });
   report.push(`Sections: ${song.sections.map((s) => s.name).join(', ')}`);
-  const labels = { drums: 'Drums', bass: 'Bass', other: 'Harmony + lead', vocals: 'Vocals' };
-  const originals: StemName[] = [...sources];
-  if (opts.keepVocals) originals.push('vocals');
-  if (stems) for (const part of originals) {
-    aborted(signal);
-    const t = await vocalTrack(stems[part], song, colors[song.tracks.length % colors.length], { name: labels[part] + ' (original)', withOriginal: true });
-    t.volume = 1;
-    t.visible = part === 'vocals';
-    t.sampler!.release = 0.005;
+  if (opts.keepVocals && stems?.vocals) {
+    const t = await vocalTrack(stems.vocals, song, colors[song.tracks.length % colors.length], { name: 'Vocals (original)', withOriginal: true });
     song.tracks.push(t);
-    report.push(labels[part] + ': using the separated recording' + (part === 'vocals' ? '' : ' with corresponding note tracks muted'));
+    report.push('The original vocals are on their own track');
   }
   if (weights.lyrics && stems?.vocals) {
     const lyr = phase('lyrics', 'Writing out the lyrics…');
@@ -336,8 +333,6 @@ export async function autoRemake(
       report.push(`Lyrics: couldn't write them out (${(e as Error).message})`);
     }
   }
-  aborted(signal);
-  if (!song.tracks.some(t => !t.mute)) throw new Error('No playable notes found. Try another recording or keep separated tracks.');
   store.loadSong(song);
   // The video's title follows the new song, as it does for any song opened.
   store.setVisual({ titleText: song.name, subtitleText: song.artist || store.visual.subtitleText });
@@ -346,49 +341,47 @@ export async function autoRemake(
 
   // 5. Instruments
   const find = phase('find', 'Finding instruments…');
-  const pitched = store.song.tracks.filter((t) => roleOf.has(t.id) && !t.mute);
-  const harmonic = pitched.filter(t => t.notes.some(n => n.tone && !n.tone.sub));
-  const sub = pitched.find(t => t.notes.some(n => n.tone?.sub));
-  if (sub) {
-    const slides = sub.notes.filter(n => n.tone && Math.max(...n.tone.cents) - Math.min(...n.tone.cents) > 90);
-    store.update(() => {
-      sub.instrument = 'bass808s';
-      sub.toneMatch = { preset: sub.instrument, mix: 1, harmonics: averageTone(sub), gain: 2 };
-    });
-    report.push(`Bass: ${sub.notes.length} notes with measured overtones and decay, ${slides.length} bends over 90 cents.`);
-  }
-  const individual = pitched.filter(t => !harmonic.includes(t) && t !== sub);
-  for (const [i, t] of individual.entries()) {
+  const pitched = store.song.tracks.filter((t) => roleOf.has(t.id) && roleOf.get(t.id) !== 'extra');
+  /** Each track's best few sounds (with the volume each needs), for settling the close calls together. */
+  const shortlist = new Map<string, { id: string; gain: number; base: number }[]>();
+  for (const [i, t] of pitched.entries()) {
     aborted(signal);
-    const role = roleOf.get(t.id)!;
+    const role = roleOf.get(t.id)! as Exclude<Role, 'extra'>;
     const stem = stems ? (role === 'drums' ? stems.drums : role === 'bass' ? stems.bass : stems.other) : undefined;
-    if (t.drumMatch) {
-      report.push('Synthesized drum voices from attack and decay measurements: ' + Object.keys(t.drumMatch.voices).length);
-      continue;
-    }
-    if (role === 'drums' && sampledKit) continue;
-    const span = busiestStretch(store.song, t, 4);
+    const span = busiestStretch(store.song, t);
     const all = finderCandidates(t, false);
     const cands =
-      role === 'drums' ? all.filter(x => x.group !== 'Your packs').map(x => x.id)
+      role === 'drums' ? all.filter((x) => x.label !== `${store.song.name} drums`).map((x) => x.id) // (not the kit an earlier remake of this song left behind: it is built again below)
       : role === 'bass' ? bassCandidates(t, all.filter((x) => x.group === 'Bass').map((x) => x.id))
-      : opts.thorough ? all.map((x) => x.id)
+      : opts.thorough ? all.filter((x) => x.group !== 'Bass').map((x) => x.id)
       : SHORTLIST[role];
     try {
-      const { results: res, windows } = await matchAcrossSong({
-        song: store.song,
-        trackId: t.id,
-        from: span.from,
-        to: span.to,
-        reference: stem ?? buf,
-        offset: off,
-        candidates: cands,
-        signal,
-        onProgress: (d, n, label) => find((i + d / Math.max(1, n)) / pitched.length, `Finding the ${t.name.toLowerCase()} sound: ${label || 'done'}`),
-      }, t);
-      aborted(signal);
+      const label = (what: string) => (d: number, n: number, l: string) => find((i + d / Math.max(1, n)) / pitched.length, `${what} the ${t.name.toLowerCase()} sound: ${l || 'done'}`);
+      const ask = (sp: { from: number; to: number }, candidates: string[], what: string) =>
+        findInstrument({ song: store.song, trackId: t.id, from: sp.from, to: sp.to, reference: stem ?? buf, offset: off, candidates, signal, onProgress: label(what) });
+      let res = await ask(span, cands, 'Finding');
+      // Close calls are settled over more of the song: the busiest stretch alone can mislead.
+      let checked = 1;
+      const near = res.filter((r) => r.score <= res[0].score * 1.12).slice(0, 3);
+      if (near.length > 1) {
+        const total = new Map(near.map((r) => [r.id, r.score]));
+        for (const sp of busyStretches(store.song, t, 8, 3).slice(1)) {
+          const again = await ask(sp, near.map((r) => r.id), 'Double-checking');
+          for (const r of near) {
+            const hit = again.find((x) => x.id === r.id);
+            total.set(r.id, hit ? total.get(r.id)! + hit.score : Infinity);
+          }
+          checked++;
+        }
+        if (checked > 1) {
+          const ranked = [...near].sort((a, b) => total.get(a.id)! - total.get(b.id)!).map((r) => ({ ...r, score: total.get(r.id)! / checked }));
+          res = [...ranked, ...res.filter((r) => !near.includes(r))];
+        }
+      }
       const best = res[0];
       if (best) {
+        const gainOf = (levelDb: number) => Math.pow(10, Math.max(-18, Math.min(18, levelDb)) / 20);
+        shortlist.set(t.id, res.slice(0, 5).map((r) => ({ id: r.id, gain: gainOf(r.levelDb), base: t.volume })));
         const gain = Math.pow(10, Math.max(-18, Math.min(18, best.levelDb)) / 20);
         store.update(() => {
           t.instrument = best.id;
@@ -396,7 +389,8 @@ export async function autoRemake(
         });
         // A near tie: the numbers can't tell them apart, so say so (Find on the track lets you listen).
         const close = res[1] && res[1].score - best.score < 0.06 * best.score;
-        report.push(`${t.name}: ${best.label} (checked ${windows} passage${windows === 1 ? "" : "s"})${res[1] ? (close ? ` (a close call with ${res[1].label}: try both with Find on the track)` : ` (next closest: ${res[1].label})`) : ''}`);
+        const over = checked > 1 ? `, compared over ${checked} parts of the song` : '';
+        report.push(`${t.name}: ${best.label}${res[1] ? (close ? ` (a close call with ${res[1].label}${over}: try both with Find on the track)` : ` (next closest: ${res[1].label}${over})`) : ''}`);
       }
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
@@ -404,52 +398,380 @@ export async function autoRemake(
     }
   }
 
-  if (stems && harmonic.length) {
-    const candidates = harmonic.map(t => opts.thorough ? finderCandidates(t).map(c => c.id)
-      : SHORTLIST[roleOf.get(t.id) === 'chords' ? 'chords' : 'melody']);
-    const choices = await matchHarmony(song, harmonic, stems.other, candidates, signal, (f,label) =>
-      find((individual.length + harmonic.length*f) / pitched.length, 'Matching instruments together · ' + label));
-    aborted(signal);
-    store.update(() => {
-      for (const {track, instrument, volume, toneMatch} of choices) {
-        Object.assign(track, { instrument, volume, toneMatch });
-        report.push(`${track.name}: ${instrumentFor(instrument).label} · ${Math.round(100*toneMatch.mix)}% harmonic synthesis (adjust in FX)`);
+  // The drums from your own sample library, where one is set (the desktop app, --kits <folder>).
+  const drumTrack = store.song.tracks.find((t) => roleOf.get(t.id) === 'drums');
+  if (stems && drumTrack) {
+    try {
+      report.push(...(await buildKitFromLibrary({ store, drums: drumTrack, stem: stems.drums, offset: off, signal, progress: (label, f) => find(0.9 + 0.1 * f, label) })));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('Own drum sounds failed', e);
+      report.push(`Drums from your own sounds: not used (${(e as Error).message})`);
+    }
+  }
+
+  // The chords and melody are one stem, and a stem of struck notes is not a stem of held ones: each
+  // track's sound is chosen by how its notes START compared with the original's (struck, plucked,
+  // bowed…), over the stretches where it plays most. Which notes it plays doesn't change with the sound.
+  const settle = phase('settle', 'Choosing how the chords and melody sound…');
+  const lead = store.song.tracks.find((t) => roleOf.get(t.id) === 'melody');
+  const pads = store.song.tracks.find((t) => roleOf.get(t.id) === 'chords');
+  if (stems && lead && pads) {
+    const tl2 = new Timeline(store.song);
+    const ears = await earsAvailable();
+    for (const [k, t] of [lead, pads].entries()) {
+      try {
+        const role = roleOf.get(t.id)! as 'chords' | 'melody';
+        const spans = busyStretches(store.song, t, 8, 3);
+        const att = await Attacks.of(stems.other, off, t.notes.map((n) => ({ p: n.pitch, s: tl2.tickToSec(n.start) })), spans);
+        if (!att) continue;
+        const known = new Map((shortlist.get(t.id) ?? []).map((o) => [o.id, o]));
+        const ids = [...new Set([t.instrument, ...known.keys(), ...SHORTLIST[role]])];
+        const solo = (id: string): Song => {
+          const x = cloneSong(store.song);
+          x.tracks = x.tracks.filter((y) => y.id === t.id);
+          Object.assign(x.tracks[0], { instrument: id, mute: false, solo: false, eqLow: 0, eqMid: 0, eqHigh: 0 });
+          return x;
+        };
+        const scored: { id: string; attack: number; clips?: Float32Array[] }[] = [];
+        // The ears hear the whole other part (chords, melody and anything alongside) with this track's
+        // sound swapped, over the first 10 s of each busy stretch, against the same clips of the stem.
+        const earSpans = spans.map((sp) => ({ from: sp.from, to: Math.min(sp.to, sp.from + 10) }));
+        const hear = ears ? await Promise.all(earSpans.map((sp) => resampled(stems.other, sp.from - off, sp.to - off))) : null;
+        const part = (id: string): Song => {
+          const x = cloneSong(store.song);
+          x.tracks = x.tracks.filter((y) => ['chords', 'melody', 'extra'].includes(roleOf.get(y.id) ?? '') && !y.mute);
+          for (const y of x.tracks) Object.assign(y, { solo: false, eqLow: 0, eqMid: 0, eqHigh: 0, ...(y.id === t.id ? { instrument: id } : {}) });
+          return x;
+        };
+        for (const [i, id] of ids.entries()) {
+          aborted(signal);
+          settle((k + i / ids.length) / 2);
+          try {
+            const attack = await att.score(solo(id));
+            let clips: Float32Array[] | undefined;
+            if (hear) {
+              const song2 = part(id);
+              clips = [];
+              for (const sp of earSpans) {
+                const pre = Math.min(4, sp.from);
+                clips.push(mono(await renderSong(song2, { from: sp.from - pre, to: sp.to, tail: 0, dynamics: false, sampleRate: RATE }), pre, pre + (sp.to - sp.from)));
+              }
+            }
+            scored.push({ id, attack, clips });
+          } catch {
+            continue; // a recording that can't be had right now
+          }
+        }
+        const heard = hear && scored.length > 1 ? await hearAll(hear, scored.map((c) => c.clips!), RATE) : null;
+        // Tone and texture (both listening models) count most; how the notes start counts half as much.
+        const za = zscores(scored.map((c) => c.attack));
+        const zg = heard ? zscores(heard.general) : null;
+        const zm = heard ? zscores(heard.music) : null;
+        const total = scored.map((_, i) => za[i] * (heard ? 0.5 : 1) + (zg ? zg[i] : 0) + (zm ? zm[i] : 0));
+        const cur = scored.findIndex((c) => c.id === t.instrument);
+        let top = 0;
+        total.forEach((v, i) => {
+          if (v > total[top]) top = i;
+        });
+        // A new sound has to beat the current one clearly (half a spread's worth).
+        if (cur >= 0 && top !== cur && total[top] > total[cur] + 0.5) {
+          const best = scored[top];
+          const o = known.get(best.id);
+          store.update(() => {
+            t.instrument = best.id;
+            if (o) t.volume = Math.round(Math.max(0.02, Math.min(1.5, o.base * o.gain)) * 1000) / 1000;
+          });
+          const why = heard ? `sounds closest to the original by ear (${heard.general[top].toFixed(2)} against ${heard.general[cur].toFixed(2)}) and starts its notes ${best.attack >= scored[cur].attack ? 'at least as' : 'less'} like it` : `starts its notes like the original's (${best.attack.toFixed(2)}; ${scored[cur].attack.toFixed(2)} before)`;
+          report.push(`${t.name}: ${instrumentFor(best.id).label} ${why}`);
+        }
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        report.push(`${t.name}: kept the sound found one by one (${(e as Error).message})`);
       }
-    });
+    }
+  }
+
+  // The chords and melody are scored together against the one stem they remake, and a sound is part of
+  // that score (a sustained organ or choir keeps the pad's harmonics where a plucked piano does not). So
+  // each in turn takes the sound with which the whole part matches the stem best, from the sounds already
+  // in the running, in two rounds.
+  if (stems && pads) {
+    const refine = (f: number) => step('Matching the chords and melody sounds to the original…', 0.9 + 0.02 * f);
+    try {
+      // A spread of the song, a stretch from each kind of section (up to 8 bars): the busiest stretches alone
+      // are hooks and verses, where the stem is full of drums, bass and voice and the pad hardly shows.
+      const tlr = new Timeline(store.song);
+      const secs = store.song.sections ?? [];
+      const seen = new Set<string>();
+      const spread = secs.flatMap((s, i) => {
+        if (seen.has(s.name)) return [];
+        seen.add(s.name);
+        const end = Math.min(s.tick + 8 * BAR, secs[i + 1]?.tick ?? store.song.bars * BAR);
+        return end - s.tick >= 4 * BAR ? [{ from: tlr.tickToSec(s.tick), to: tlr.tickToSec(end) }] : [];
+      });
+      const spans = spread.length >= 2 ? spread.slice(0, 4) : busyStretches(store.song, pads, 8, 3);
+      const members = store.song.tracks.filter((t) => ['chords', 'melody', 'extra'].includes(roleOf.get(t.id) ?? '') && !t.mute);
+      /** The part's score with one track's settings swapped (EQ left flat: the tone fit comes later). */
+      const partWithSwap = async (t: Track, change: Partial<Track>): Promise<number> => {
+        const x = cloneSong(store.song);
+        x.tracks = x.tracks.filter((y) => members.some((m) => m.id === y.id));
+        for (const y of x.tracks) Object.assign(y, { solo: false, eqLow: 0, eqMid: 0, eqHigh: 0, ...(y.id === t.id ? change : {}) });
+        return partScore(x, stems.other, off, 'other', spans);
+      };
+      const partWith = (t: Track, id: string) => partWithSwap(t, { instrument: id });
+      let best = await partWith(pads, pads.instrument);
+      const start = best;
+      const moves: string[] = [];
+      for (let round = 0; round < 2; round++) {
+        let changed = false;
+        for (const [k, t] of [pads, lead].filter((x): x is Track => !!x).entries()) {
+          const role = roleOf.get(t.id)! as 'chords' | 'melody';
+          const known = new Map((shortlist.get(t.id) ?? []).map((o) => [o.id, o]));
+          const ids = [...new Set([...known.keys(), ...SHORTLIST[role].slice(0, 12)])].filter((id) => id !== t.instrument);
+          for (const [i, id] of ids.entries()) {
+            aborted(signal);
+            refine((round * 2 + k + i / ids.length) / 4);
+            let score: number;
+            try {
+              score = await partWith(t, id);
+            } catch {
+              continue; // a recording that can't be had right now
+            }
+            if (score > best + 0.5) {
+              best = score;
+              const o = known.get(id);
+              const was = t.instrument;
+              store.update(() => {
+                t.instrument = id;
+                if (o) t.volume = Math.round(Math.max(0.02, Math.min(1.5, o.base * o.gain)) * 1000) / 1000;
+              });
+              moves.push(`${t.name} ${instrumentFor(was).label} → ${instrumentFor(id).label}`);
+              changed = true;
+            }
+          }
+        }
+        if (!changed) break;
+      }
+      // Levels. Each track was scaled to match the whole stem on its own, so together they are too loud and
+      // the lead drowns the pad (a melody at its own level cost Walk's part 20 points): every track's volume
+      // moves up or down while the whole part scores better, two rounds.
+      const afterSounds = best;
+      let levelled = best;
+      for (let round = 0; round < 2; round++) {
+        let moved = false;
+        for (const t of members) {
+          for (const step of [0.6, 1.6]) {
+            let improved = false;
+            for (let k = 0; k < 3; k++) {
+              aborted(signal);
+              const volume = Math.max(0.02, Math.min(1.5, t.volume * step));
+              if (volume === t.volume) break;
+              let score: number;
+              try {
+                score = await partWithSwap(t, { volume });
+              } catch {
+                break;
+              }
+              if (score <= levelled + 0.3) break;
+              levelled = score;
+              improved = moved = true;
+              store.update(() => (t.volume = Math.round(volume * 1000) / 1000));
+            }
+            if (improved) break; // (the other direction would only undo it)
+          }
+        }
+        if (!moved) break;
+      }
+      if (levelled > best + 0.3) {
+        report.push(`Levels of the chords and melody tracks against each other: ${Math.round(best)} → ${Math.round(levelled)} of 100 on the part`);
+        best = levelled;
+      }
+      if (moves.length) report.push(`Sounds matched to the original's chords and melody as a whole (${Math.round(start)} → ${Math.round(afterSounds)} of 100 on the part): ${moves.join(', ')}`);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('Refining sounds failed', e);
+    }
   }
 
   // 6. Tone and mix
   const tone = phase('tone', 'Fitting each part’s tone…');
+  aborted(signal);
+  // Your own VST sounds, where you've picked them (the desktop app): they replace the built-in melody and drums.
   if (stems) {
-    const groups = ['drums', 'bass', 'other'] as const;
-    for (const [i, group] of groups.entries()) {
-      aborted(signal);
-      const tracks = pitched.filter(t => stemFor(roleOf.get(t.id)!) === group);
-      if (!tracks.length) continue;
-      tone(i / groups.length, 'Matching ' + labels[group].toLowerCase() + ' across the song…');
-      const result = await fitStem(store.song, tracks, stems[group], group === 'bass', opts.followLevels !== false, signal);
-      aborted(signal);
-      if (!result) continue;
-      store.update(() => {
-        for (const t of tracks) Object.assign(t, result.tracks.find(x => x.id === t.id));
-      });
-      const { before, after } = result.fit;
-      report.push(labels[group] + ': estimated EQ gap ' + before.toFixed(1) + ' → ' + after.toFixed(1) + ' dB' +
-        (result.silent ? ', ' + result.silent + ' quiet bars gated' : ''));
+    step('Playing the melody and drums through your VST sounds…', 0.9);
+    try {
+      report.push(...(await applyVstSounds({ store, roleOf, stems, offset: off, colors })));
+    } catch (e) {
+      console.warn('VST sounds failed', e);
+      report.push(`VST sounds: not used (${(e as Error).message})`);
     }
   }
-  aborted(signal);
+  // The chords and melody again as notes on sounds fitted to the original, kept where that matches it better.
+  if (stems) {
+    step('Fitting sounds to the original’s chords and melody…', 0.91);
+    try {
+      report.push(...(await fittedParts({ store, roleOf, stems, offset: off, colors })));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('Fitted sounds failed', e);
+      report.push(`Sounds fitted to the original: not used (${(e as Error).message})`);
+    }
+  }
+  // Each part's tone, fitted against its own stem now that its sound is final.
+  if (stems) {
+    try {
+      const live = store.song.tracks.filter((t) => !t.mute);
+      const of = (...roles: string[]) => live.filter((t) => roles.includes(roleOf.get(t.id) ?? ''));
+      const lead = of('chords', 'melody', 'extra');
+      const bits: TonePart[] = [
+        { name: 'drums', tracks: of('drums'), stem: stems.drums, lo: 60, hi: 12000, guide: drumTrack ?? live[0] },
+        { name: 'bass', tracks: of('bass'), stem: stems.bass, lo: 30, hi: 2000, guide: of('bass')[0] },
+        { name: 'chords and melody', tracks: lead, stem: stems.other, lo: 60, hi: 12000, guide: lead[0] },
+      ].filter((p) => p.tracks.length);
+      const gaps = await fitPartsTone(store.song, bits, off, (t, fit) => store.update(() => {
+        // (A sound measured from the stem's own notes or hits keeps its tone and its level, which were set against the
+        // stem already: an EQ fitted to the whole stem would chase what bled into it, or a drum the remake does not
+        // have, and dull everything else to make room; and the volume change goes with that EQ.)
+        if (t.instrument === 'fitted' || shapedKits.has(t.instrument)) return;
+        t.eqLow = fit.eqLow;
+        t.eqMid = fit.eqMid;
+        t.eqMidFreq = fit.eqMidFreq;
+        t.eqHigh = fit.eqHigh;
+        t.volume = Math.round(Math.max(0.02, Math.min(1.5, t.volume * Math.pow(10, Math.max(-9, Math.min(9, fit.volumeDb)) / 20))) * 1000) / 1000;
+      }), (i, n, name) => tone(i / n, name ? `Fitting the tone of the ${name}…` : 'Tone fitted'));
+      report.push(`Tone fitted to each part's own stem (average gap in third-octave bands: ${gaps.map((g) => `${g.name} ${g.before.toFixed(1)} → ${g.after.toFixed(1)} dB`).join(', ')})`);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('Tone fit failed', e);
+      report.push(`Tone: left as it was (${(e as Error).message})`);
+    }
+  }
+  // Each part rises and falls with the original's through the song (a pad that enters for the hook,
+  // drums that thin out in a break): the volume lane follows the original's level bar by bar.
+  if (stems) {
+    step('Following the original’s loudness bar by bar…', 0.94);
+    try {
+      const live = store.song.tracks.filter((t) => !t.mute);
+      const of = (...roles: string[]) => live.filter((t) => roles.includes(roleOf.get(t.id) ?? ''));
+      const parts = [
+        { name: 'drums', tracks: of('drums'), stem: stems.drums },
+        { name: 'chords and melody', tracks: of('chords', 'melody', 'extra'), stem: stems.other },
+        { name: 'bass', tracks: of('bass'), stem: stems.bass },
+      ].filter((p) => p.tracks.length);
+      let silentBars = 0;
+      const moved = await followLevels(store.song, parts, off, (t, lane, silent) =>
+        store.update(() => {
+          t.automation = { ...t.automation, volume: lane };
+          // The original's part plays nothing in these bars (no drums in the intro, say): neither does ours.
+          silentBars += silent.length;
+          if (silent.length && t.instrument !== 'sampler') t.notes = t.notes.filter((n) => !silent.includes(Math.floor(n.start / BAR)));
+        }));
+      report.push(`Levels follow the original bar by bar (bars changed by 2 dB or more: ${parts.map((p, i) => `${p.name} ${moved[i]}`).join(', ')}; ${silentBars} bars of parts the original leaves out are silenced)`);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('Following levels failed', e);
+      report.push(`Levels: left as they were (${(e as Error).message})`);
+    }
+  }
   const mix = phase('mix', 'Matching the mix…');
   mix(0);
-  const reference = stems && !opts.keepVocals ? mixStems([stems.drums, stems.bass, stems.other]) : buf;
-  const sound = actions.analyzeReference(reference);
+  const sound = actions.analyzeReference();
   if (sound) {
-    const focus = pitched.find(t => t.kind === 'drums') ?? pitched[0];
-    const span = focus ? busiestStretch(store.song, focus, 12) : { from: 0, to: reference.duration + off };
-    const changes = await actions.matchMix(sound, msg => mix(0.5, msg), { reference, ...span, signal });
-    if (changes.length) report.push('Master: ' + changes.join(' · '));
+    // The remake has no vocals, so match it to the original without them: the separated parts
+    // summed back, over the first hook; or, from the full mix, a stretch without vocals.
+    const secs = store.song.sections ?? [];
+    const pick = stems ? secs.find((s) => s.name === 'Hook') : (secs.find((s) => s.name === 'Outro') ?? secs.find((s, i) => s.name === 'Break' && i > 0) ?? secs.find((s) => s.name === 'Hook'));
+    const saved = { ...store.song.loop };
+    store.update((s) => {
+      const start = pick ? pick.tick : 8 * BAR;
+      const next = secs.find((x) => x.tick > start)?.tick ?? s.bars * BAR;
+      const end = Math.min(s.bars * BAR, start + 8 * BAR, Math.max(start + 4 * BAR, next));
+      s.loop = { enabled: true, start: Math.min(start, (s.bars - 4) * BAR), end };
+    });
+    const original = engine.backingBuffer;
+    if (stems) engine.backingBuffer = mixStems([stems.drums, stems.bass, stems.other]);
+    let changes: string[];
+    try {
+      changes = await actions.matchMix(sound, (msg) => mix(0.5, msg));
+    } finally {
+      engine.backingBuffer = original;
+      store.update((s) => (s.loop = saved));
+    }
+    if (sound.echo) {
+      const lead = store.song.tracks.find((t) => roleOf.get(t.id) === 'melody');
+      if (lead) store.update(() => (lead.echo = 0.2));
+    }
+    if (changes.length) report.push(`Master: ${changes.join(' · ')}`);
   }
-  aborted(signal);
+  // The chords and melody against the drums and bass in the finished mix (reverb and master chain on):
+  // where only the chords and melody play, they should sound and be as loud as the original's.
+  if (stems) {
+    step('Balancing the chords and melody…', 0.985);
+    try {
+      // (not a sound measured from the stem's own notes: its tone and level are already the stem's, and these bars are mostly the intro)
+      const pads = store.song.tracks.filter((t) => !t.mute && t.instrument !== 'fitted' && ['chords', 'melody', 'extra'].includes(roleOf.get(t.id) ?? ''));
+      const fix = await balancePads(store.song, stems, off, pads, (change) => store.update(change));
+      if (fix) report.push(`Balance: where only the chords and melody play, their tone is now ${fix.tone[1].toFixed(1)} dB from the original's (was ${fix.tone[0].toFixed(1)}) and their volume ${fix.level < 0 ? 'down' : 'up'} ${Math.abs(fix.level).toFixed(1)} dB`);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      console.warn('Balancing failed', e);
+    }
+  }
+  // Opt-in, and not a remake: the chosen parts are played from the original recording's own separated
+  // stems. Against the stem it is made of, such a part scores about 100, which says nothing about how
+  // good a remake is; the report says so, and the default stays a real remake.
+  const own = opts.originalStems ?? [];
+  if (stems && own.length) {
+    step('Putting in the original’s own parts…', 0.988);
+    const labels = { drums: 'Drums', bass: 'Bass', other: 'Chords and melody' } as const;
+    for (const part of own) {
+      // The drums and chords still carry a slight buzz of the voice (and its reverb): where the vocals are
+      // set apart (voice removal is set up), clean it out of them, loop against loop and guided by the vocals.
+      if (part !== 'bass' && desktop()?.stemClean && (await desktop()!.devocalReady())) {
+        try {
+          const wavOf = async (b: AudioBuffer) => new Uint8Array(await encodeWav(b).arrayBuffer());
+          const r = await desktop()!.stemClean(await wavOf(stems[part]), await wavOf(stems.vocals), tempo.bpm, -off);
+          if (r.wav) {
+            const ctx = new OfflineAudioContext(2, 1, 44100);
+            const cleaned = await ctx.decodeAudioData(r.wav.buffer.slice(r.wav.byteOffset, r.wav.byteOffset + r.wav.byteLength) as ArrayBuffer);
+            stems[part] = cleaned;
+            engine.stems = stems;
+            report.push(`The ${part === 'other' ? 'chords and melody' : part} had the voice's bleed cleaned out (loop against loop, guided by the vocals)`);
+          } else report.push(`Cleaning the ${part}: not done (${r.error ?? 'nothing came back'})`);
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') throw e;
+          report.push(`Cleaning the ${part}: not done (${(e as Error).message})`);
+        }
+      }
+      const replaced = store.song.tracks.filter((t) => !t.mute && (part === 'other' ? ['chords', 'melody', 'extra'].includes(roleOf.get(t.id) ?? '') : roleOf.get(t.id) === part));
+      const track = await vocalTrack(stems[part], store.song, colors[store.song.tracks.length % colors.length], { name: `${labels[part]} (original)`, withOriginal: true });
+      // The notes stay on the muted remake tracks for the video and the MIDI; this audio is only heard.
+      track.visible = false;
+      store.update((song) => {
+        for (const t of replaced) t.mute = true;
+        song.tracks.push(track);
+      });
+      roleOf.set(track.id, part === 'other' ? 'chords' : part);
+    }
+    // The master chain was matched to the synthesized mix; the original's parts need none of it.
+    store.update((song) => (song.master = { ...DEFAULT_MASTER, eq: [...DEFAULT_MASTER.eq] }));
+    report.push(`ORIGINAL STEMS (--original-stems): the ${own.map((p) => labels[p].toLowerCase()).join(', ')} below are the original recording's separated parts, not a remake, so their match score compares them with themselves and says nothing about remake accuracy`);
+  }
+  // 7. How close is it? Each part against the original's matching stem.
+  if (stems) {
+    step('Comparing the remake with the original…', 0.99);
+    try {
+      const secs = store.song.sections ?? [];
+      const sectionAt = (bar: number) => [...secs].reverse().find((s) => s.tick <= (bar - 1) * BAR)?.name ?? 'Intro';
+      const roles = new Map([...roleOf].map(([id, r]) => [id, r]));
+      const cmp = await compareRemake(store.song, { drums: stems.drums, bass: stems.bass, other: stems.other }, off, roles);
+      report.push(...describeComparison(cmp, sectionAt));
+    } catch (e) {
+      console.warn('Comparison failed', e);
+      report.push(`Couldn't compare with the original (${(e as Error).message})`);
+    }
+  }
   step('Done', 1);
   return report;
 }
@@ -466,7 +788,7 @@ function bassCandidates(t: Track, all: string[]): string[] {
 }
 
 /** Sum some stems back together (the original without its vocals, say). */
-export function mixStems(parts: AudioBuffer[]): AudioBuffer {
+function mixStems(parts: AudioBuffer[]): AudioBuffer {
   const len = Math.max(...parts.map((p) => p.length));
   const ch = Math.max(...parts.map((p) => p.numberOfChannels));
   const out = new AudioBuffer({ length: len, numberOfChannels: ch, sampleRate: parts[0].sampleRate });
@@ -484,4 +806,3 @@ function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[s.length >> 1] : 40;
 }
-
